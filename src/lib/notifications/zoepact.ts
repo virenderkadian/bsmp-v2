@@ -20,8 +20,59 @@
 // Reads the key from ZOEPACT_API_KEY at call time. It must never be logged, put
 // in a URL, or returned to the browser.
 
+import https from "node:https";
+
 const BASE_URL = "https://dash.zoepact.com/api/v1";
+const HOST = "dash.zoepact.com";
 const REQUEST_TIMEOUT_MS = 15_000;
+
+// TEMPORARY, OFF BY DEFAULT. When ZOEPACT_RESOLVE_IP is set to an IPv4 address, requests still go
+// to dash.zoepact.com (same Host header, same TLS certificate check) but connect to that address
+// instead of whatever DNS says. Added on 2026-11-30 because public DNS pointed the host at a
+// server that refused connections while the old address still worked. Remove the env var to go
+// back to normal DNS; delete this block once Zoepact's DNS is fixed.
+function pinnedIp(): string | null {
+  const value = process.env.ZOEPACT_RESOLVE_IP?.trim();
+  return value && /^(\d{1,3}\.){3}\d{1,3}$/.test(value) ? value : null;
+}
+
+function fetchPinned(
+  ip: string,
+  path: string,
+  init: { method: Method; headers: Record<string, string>; body?: string; signal: AbortSignal },
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const payload = init.body === undefined ? undefined : Buffer.from(init.body);
+    const req = https.request(
+      {
+        hostname: HOST,
+        servername: HOST,
+        path: `/api/v1${path}`,
+        method: init.method,
+        headers: { ...init.headers, ...(payload ? { "Content-Length": String(payload.length) } : {}) },
+        signal: init.signal,
+        // A fresh connection per request: no kept-alive socket from an earlier address is reused.
+        agent: false,
+        lookup: (_host, options, callback) => {
+          if ((options as { all?: boolean }).all) {
+            (callback as unknown as (e: null, a: Array<{ address: string; family: number }>) => void)(null, [{ address: ip, family: 4 }]);
+          } else {
+            callback(null, ip, 4);
+          }
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode ?? 500 })));
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
 
 export type ZoepactFailure = {
   ok: false;
@@ -48,19 +99,23 @@ async function request(method: Method, path: string, body?: unknown): Promise<Zo
 
   let response: Response;
   try {
-    response = await fetch(`${BASE_URL}${path}`, {
-      method,
-      headers: { "X-API-Key": key, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
-    });
+    const headers = { "X-API-Key": key, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) };
+    const ip = pinnedIp();
+    response = ip
+      ? await fetchPinned(ip, path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal: controller.signal })
+      : await fetch(`${BASE_URL}${path}`, {
+          method,
+          headers,
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
+        });
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "AbortError";
     // Say WHY the connection failed (ECONNRESET, ENOTFOUND, a bad header value...), because
     // "could not reach" alone cannot tell a blocked connection from a malformed key. Only the
     // error's name/code/message are used: the request, and so the key, is never included.
     const cause = (error as { cause?: { code?: string; message?: string } } | null)?.cause;
-    const reason = cause?.code ?? cause?.message ?? (error instanceof Error ? `${error.name}: ${error.message}` : "unknown");
+    const reason = cause?.code ?? (error as { code?: string } | null)?.code ?? cause?.message ?? (error instanceof Error ? `${error.name}: ${error.message}` : "unknown");
     return {
       ok: false,
       kind: unreachable,

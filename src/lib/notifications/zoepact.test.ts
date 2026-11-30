@@ -15,6 +15,17 @@ describe("zoepact client", () => {
     delete process.env.ZOEPACT_API_KEY;
   });
 
+  it("keeps using normal fetch unless ZOEPACT_RESOLVE_IP is a valid IPv4 address", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(() => reply(200, { success: true, data: { balance: 50 } }));
+    for (const value of [undefined, "", "not-an-ip", "999.1", "dash.zoepact.com"]) {
+      if (value === undefined) delete process.env.ZOEPACT_RESOLVE_IP;
+      else process.env.ZOEPACT_RESOLVE_IP = value;
+      await getWalletBalance();
+    }
+    delete process.env.ZOEPACT_RESOLVE_IP;
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
   it("sends the key in X-API-Key, never in the URL, with the documented body", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(() => reply(200, { success: true, data: { message_id: "wamid.1" } }));
     const result = await sendTemplate(base);
