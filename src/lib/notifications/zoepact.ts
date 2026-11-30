@@ -56,7 +56,16 @@ async function request(method: Method, path: string, body?: unknown): Promise<Zo
     });
   } catch (error) {
     const timedOut = error instanceof Error && error.name === "AbortError";
-    return { ok: false, kind: unreachable, message: timedOut ? "Zoepact did not answer in time." : "Could not reach Zoepact." };
+    // Say WHY the connection failed (ECONNRESET, ENOTFOUND, a bad header value...), because
+    // "could not reach" alone cannot tell a blocked connection from a malformed key. Only the
+    // error's name/code/message are used: the request, and so the key, is never included.
+    const cause = (error as { cause?: { code?: string; message?: string } } | null)?.cause;
+    const reason = cause?.code ?? cause?.message ?? (error instanceof Error ? `${error.name}: ${error.message}` : "unknown");
+    return {
+      ok: false,
+      kind: unreachable,
+      message: timedOut ? "Zoepact did not answer in time." : `Could not reach Zoepact (${reason.slice(0, 120)}).`,
+    };
   } finally {
     clearTimeout(timer);
   }
