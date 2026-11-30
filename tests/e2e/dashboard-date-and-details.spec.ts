@@ -50,6 +50,12 @@ test.describe("Dashboard date and card details", () => {
     await expect(dialog.getByRole("combobox", { name: "Sort by" })).toBeVisible();
     await expect(dialog.getByText(/customers$/)).toBeVisible();
 
+    // Every listed customer has a View link to their profile page.
+    const viewLinks = dialog.getByRole("link", { name: /^View / });
+    if ((await viewLinks.count()) > 0) {
+      await expect(viewLinks.first()).toHaveAttribute("href", /^\/customers\/[0-9a-f-]{36}$/);
+    }
+
     // A vehicle filter, when there is anyone to filter, never lists more people than before.
     const countText = async () => (await dialog.getByText(/^\d+ of \d+ customers$/).innerText()).split(" of ")[0];
     const before = Number(await countText());

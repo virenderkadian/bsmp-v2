@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatMoney, SummaryCard, type SummaryCardProps } from "@/app/summary-card";
 import { Dialog } from "@/components/admin/dialog";
@@ -247,7 +248,10 @@ export function OutstandingCard({
                 <th className="sticky top-0 z-10 border-b border-surface-border bg-surface py-2.5 pr-3 font-medium">Customer</th>
                 <th className="sticky top-0 z-10 border-b border-surface-border bg-surface py-2.5 pr-3 font-medium">Route</th>
                 <th className="sticky top-0 z-10 hidden border-b border-surface-border bg-surface py-2.5 pr-3 font-medium md:table-cell">Vehicle</th>
-                <th className="sticky top-0 z-10 border-b border-surface-border bg-surface py-2.5 text-right font-medium">Outstanding</th>
+                <th className="sticky top-0 z-10 border-b border-surface-border bg-surface py-2.5 pr-3 text-right font-medium">Outstanding</th>
+                <th className="sticky top-0 z-10 border-b border-surface-border bg-surface py-2.5 text-right font-medium">
+                  <span className="sr-only">Open customer</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -262,8 +266,17 @@ export function OutstandingCard({
                     <div className="text-xs text-text-secondary md:hidden">{customer.vehicleLabel}</div>
                   </td>
                   <td className="hidden border-b border-surface-border py-2.5 pr-3 text-text-primary md:table-cell">{customer.vehicleLabel}</td>
-                  <td className="border-b border-surface-border py-2.5 text-right font-medium tabular-nums text-text-primary">
+                  <td className="border-b border-surface-border py-2.5 pr-3 text-right font-medium tabular-nums text-text-primary">
                     {formatMoney(customer.outstanding)}
+                  </td>
+                  <td className="border-b border-surface-border py-2.5 text-right">
+                    <Link
+                      href={`/customers/${customer.customerId}`}
+                      aria-label={`View ${customer.customerName}`}
+                      className="inline-flex h-8 items-center rounded-md border border-surface-border-strong bg-surface px-3 text-xs font-medium text-text-primary transition-colors hover:border-accent hover:bg-surface-muted"
+                    >
+                      View
+                    </Link>
                   </td>
                 </tr>
               ))}
