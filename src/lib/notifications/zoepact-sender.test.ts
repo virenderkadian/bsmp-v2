@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/prisma", () => ({ prisma: {} }));
 
-import { buildZoepactSend, isInSendWindow, outcomeFor } from "@/lib/notifications/zoepact-sender";
+import { buildZoepactSend, getSenderStatus, isInSendWindow, outcomeFor } from "@/lib/notifications/zoepact-sender";
 
 const BILL = "3f2b8c1e-9d4a-4e7b-8a15-0c6d2f9e7b34";
 const sign = (id: string) => `tok-${id.slice(0, 4)}`;
@@ -156,5 +156,31 @@ describe("outcomeFor", () => {
     expect(outcomeFor("a", fail("invalid"))).toMatchObject({ ok: false, permanent: true });
     expect(outcomeFor("a", fail("transient"))).toEqual({ id: "a", ok: false, error: "m" });
     expect(outcomeFor("a", fail("config"))).toMatchObject({ ok: false, released: true });
+  });
+});
+
+describe("wallet check", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env.ZOEPACT_API_KEY;
+    delete process.env.ZOEPACT_SKIP_WALLET_CHECK;
+  });
+
+  const emptyWallet = () =>
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ success: true, data: { balance: 0, currency: "INR" } }), { status: 200 })),
+    );
+
+  it("reports an empty wallet as low, which pauses sending", async () => {
+    process.env.ZOEPACT_API_KEY = "k";
+    emptyWallet();
+    expect((await getSenderStatus()).wallet.state).toBe("low");
+  });
+
+  it("does not treat an empty wallet as a problem when ZOEPACT_SKIP_WALLET_CHECK=true (plan accounts)", async () => {
+    process.env.ZOEPACT_API_KEY = "k";
+    process.env.ZOEPACT_SKIP_WALLET_CHECK = "true";
+    emptyWallet();
+    expect((await getSenderStatus()).wallet.state).toBe("ok");
   });
 });

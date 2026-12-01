@@ -23,6 +23,12 @@ const SEND_GAP_MS = 150;
 // Below this the wallet is treated as empty and sending pauses — a send with no
 // balance fails per message, which would burn every row's retry budget.
 const WALLET_MIN = 10;
+// An account on a plan (messages covered, wallet reads 0) would be held back forever by the check
+// above. Setting ZOEPACT_SKIP_WALLET_CHECK=true turns the low-balance pause off; a rejected key
+// still pauses. Off by default: remove the variable when the plan ends.
+function skipLowBalancePause(): boolean {
+  return process.env.ZOEPACT_SKIP_WALLET_CHECK === "true";
+}
 
 // Customers are messaged in the daytime, India time. This is OUR choice, not a WhatsApp
 // rule: a bill or reminder arriving at 2am is the kind of contact that gets a number
@@ -69,7 +75,7 @@ export async function getSenderStatus(now = new Date()): Promise<SenderStatus> {
     const result = await getWalletBalance();
     wallet = !result.ok
       ? { state: "unreadable", message: result.message }
-      : result.data.balance < WALLET_MIN
+      : result.data.balance < WALLET_MIN && !skipLowBalancePause()
         ? { state: "low", balance: result.data.balance }
         : { state: "ok", balance: result.data.balance };
   }
@@ -200,7 +206,7 @@ export async function runZoepactBatch(now = new Date()): Promise<BatchResult> {
   if (!wallet.ok && wallet.kind === "config") {
     return { status: "paused", ...none, message: wallet.message };
   }
-  if (wallet.ok && wallet.data.balance < WALLET_MIN) {
+  if (wallet.ok && wallet.data.balance < WALLET_MIN && !skipLowBalancePause()) {
     return { status: "paused", ...none, message: `Wallet balance is ₹${wallet.data.balance}; top up to continue.` };
   }
 
