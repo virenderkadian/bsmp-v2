@@ -12,6 +12,7 @@ export default async function ReconciliationPage({
     vehicleId?: string;
     from?: string;
     to?: string;
+    pay?: string;
   }>;
 }) {
   const params = await searchParams;
@@ -40,6 +41,7 @@ export default async function ReconciliationPage({
         reconciliation={reconciliation}
         cashReport={cashReport}
         shareTemplate={reconciliationShareTemplate}
+        payVehicleId={params?.pay}
         wholeDayShareTemplate={reconciliationWholeDayShareTemplate}
       />
     </div>

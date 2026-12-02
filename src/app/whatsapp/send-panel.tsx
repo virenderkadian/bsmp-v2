@@ -20,7 +20,9 @@ const KINDS = [
   { key: "notice", group: "Notices", title: "Delivery notice", detail: "A short message in Hindi and English" },
 ] as const;
 
-type Kind = (typeof KINDS)[number]["key"];
+type SendKind = (typeof KINDS)[number]["key"];
+
+const isSendKind = (value: string | undefined): value is SendKind => KINDS.some((entry) => entry.key === value);
 
 export function SendPanel({
   canSend,
@@ -28,14 +30,17 @@ export function SendPanel({
   consentSummary,
   products,
   wording,
+  initialKind,
 }: {
   canSend: boolean;
   months: SendableMonth[];
   consentSummary: ConsentSummary;
   products: NoticeProduct[];
   wording: Record<string, { body: string; footer: string; buttonText: string | null }>;
+  // From the address, so anything unrecognised starts on the first type.
+  initialKind?: string;
 }) {
-  const [kind, setKind] = useState<Kind>("bill");
+  const [kind, setKind] = useState<SendKind>(isSendKind(initialKind) ? initialKind : "bill");
 
   return (
     <div className="flex flex-col gap-4">

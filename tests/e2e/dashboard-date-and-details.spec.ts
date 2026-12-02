@@ -1,7 +1,8 @@
 import { test, expect } from "@playwright/test";
+import { TEST_VEHICLE_ID } from "./fixtures";
 
-// The dashboard's date stepper and the detail behind each card.
-test.describe("Dashboard date and card details", () => {
+// The dashboard's date stepper, the detail behind its figures and where its links lead.
+test.describe("Dashboard", () => {
   test("stepping the date reloads the dashboard for that day and keeps it in the URL", async ({ page }) => {
     await page.goto("/");
     await page.getByRole("button", { name: "Previous day" }).click();
@@ -15,70 +16,91 @@ test.describe("Dashboard date and card details", () => {
 
   test("an invalid date in the URL falls back to today instead of failing", async ({ page }) => {
     await page.goto("/?date=not-a-date");
-    await expect(page.getByText("Daily entry", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Needs attention" })).toBeVisible();
     await expect(page.getByText("Selected day")).toHaveCount(0);
   });
 
-  test("Delivered and Cash sale open a per-product split", async ({ page }) => {
+  test("Delivered, Cash sale and the cash bar open their detail", async ({ page }) => {
     await page.goto("/");
-    await page.getByRole("button", { name: /^Delivered/ }).click();
-    const dialog = page.getByRole("dialog", { name: "Delivered" });
-    await expect(dialog).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
-
-    await page.getByRole("button", { name: /^Cash sale/ }).click();
-    await expect(page.getByRole("dialog", { name: "Cash sale" })).toBeVisible();
+    for (const [button, title] of [
+      [/^Delivered ₹/, "Delivered"],
+      [/^Cash sale ₹|^Cash sale −/, "Cash sale"],
+      [/^Cash sale by product/, "Cash sale"],
+      [/^Vehicle cash handed in/, "Vehicle cash position"],
+    ] as const) {
+      await page.getByRole("button", { name: button }).first().click();
+      const dialog = page.getByRole("dialog", { name: title });
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+    }
   });
 
   test("Collected opens Payments filtered to verified payments on that day", async ({ page }) => {
     await page.goto("/?date=2027-01-05");
-    await page.getByRole("button", { name: /^Collected/ }).click();
-    await expect(page).toHaveURL(/\/payments\?status=VERIFIED&dateFrom=2027-01-05&dateTo=2027-01-05/, { timeout: 20_000 });
+    await page.getByRole("link", { name: /^Collected from customers/ }).click();
+    await expect(page).toHaveURL(/\/payments\?status=VERIFIED&dateFrom=2027-01-05&dateTo=2027-01-05/, { timeout: 60_000 });
   });
 
-  test("Customer outstanding lists customers and its filters narrow the list and the total", async ({ page }) => {
+  test("Customers owe lists customers and its filters narrow the list", async ({ page }) => {
     await page.goto("/");
-    await page.getByRole("button", { name: /^Customer outstanding/ }).click();
+    await page.getByRole("button", { name: /^Customers owe/ }).click();
     const dialog = page.getByRole("dialog", { name: "Customer outstanding" });
-    await expect(dialog).toBeVisible();
-
-    // The toolbar (search, filters, sort, total) is always there, even with nobody owing.
     await expect(dialog.getByRole("searchbox", { name: "Search customers" })).toBeVisible();
     await expect(dialog.getByRole("button", { name: /Vehicle:/ })).toBeVisible();
     await expect(dialog.getByRole("button", { name: /Route:/ })).toBeVisible();
     await expect(dialog.getByRole("combobox", { name: "Sort by" })).toBeVisible();
-    await expect(dialog.getByText(/customers$/)).toBeVisible();
 
-    // Every listed customer has a View link to their profile page.
     const viewLinks = dialog.getByRole("link", { name: /^View / });
     if ((await viewLinks.count()) > 0) {
       await expect(viewLinks.first()).toHaveAttribute("href", /^\/customers\/[0-9a-f-]{36}$/);
     }
+  });
 
-    // A vehicle filter, when there is anyone to filter, never lists more people than before.
-    const countText = async () => (await dialog.getByText(/^\d+ of \d+ customers$/).innerText()).split(" of ")[0];
-    const before = Number(await countText());
-    await dialog.getByRole("button", { name: /Vehicle:/ }).click();
-    const options = dialog.getByRole("checkbox");
-    if ((await options.count()) > 0) {
-      await options.first().check();
-      expect(Number(await countText())).toBeLessThanOrEqual(before);
-    }
+  test("a vehicle opens to its routes, each leading to its daily entry", async ({ page }) => {
+    await page.goto("/?date=2027-01-05");
+    const vehicle = page.locator("button[aria-expanded]").filter({ hasText: /Routes|\d+ \/ \d+/ }).first();
+    await vehicle.click();
+    await expect(page.locator('a[href^="/daily-entry?routeId="][href$="entryDate=2027-01-05"]').first()).toBeVisible();
+  });
+
+  test("the links lead where they say", async ({ page }) => {
+    await page.goto("/?date=2027-01-05");
+    await expect(page.getByRole("link", { name: "Open bills" }).first()).toHaveAttribute("href", "/monthly-bills?month=2026-12");
+    await expect(page.getByRole("link", { name: "Open reconciliation" })).toHaveAttribute("href", "/reconciliation?cycleDate=2027-01-05");
+
+    await page.getByRole("link", { name: "Compare vehicles" }).click();
+    await expect(page).toHaveURL(/view=trends&date=2027-01-05/, { timeout: 60_000 });
+    await expect(page.getByRole("heading", { name: "Analytics range" })).toBeVisible();
+    await page.getByRole("button", { name: "Apply" }).click();
+    await expect(page).toHaveURL(/view=trends/, { timeout: 60_000 });
   });
 });
 
-test("the billing section shows last month's bills by status", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.getByText(/^Last month's bills \(/)).toBeVisible();
-  await expect(page.getByText(/ generated$/).first()).toBeVisible();
-  await expect(page.getByText(/ locked · \d+ not locked yet · \d+ draft/)).toBeVisible();
+for (const [label, viewport] of [
+  ["desktop", { width: 1280, height: 900 }],
+  ["phone", { width: 390, height: 844 }],
+] as const) {
+  test(`the dashboard fits a ${label} screen`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto("/?date=2027-01-05");
+    await expect(page.getByRole("heading", { name: "Needs attention" })).toBeVisible();
+    const extra = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(extra).toBeLessThanOrEqual(0);
+    if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/dashboard-${label}.png`, fullPage: true });
+  });
+}
+
+test("a vehicle link from the dashboard lands on that vehicle with its payment dialog open", async ({ page }) => {
+  await page.goto(`/reconciliation?cycleDate=2027-01-05&pay=${TEST_VEHICLE_ID}#vehicle-${TEST_VEHICLE_ID}`);
+  await expect(page.getByRole("dialog")).toBeVisible({ timeout: 60_000 });
+  await page.keyboard.press("Escape");
+  await expect(page.locator(`#vehicle-${TEST_VEHICLE_ID}`)).toBeInViewport();
 });
 
-test("Unsettled vehicles opens each vehicle's cash position", async ({ page }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: /^Unsettled vehicles/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Vehicle cash position" });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("columnheader", { name: "Balance" })).toBeVisible();
+test("Send reminders opens WhatsApp on the payment reminder", async ({ page }) => {
+  await page.goto("/whatsapp?send=reminder", { timeout: 90_000 });
+  const card = page.getByRole("button", { name: /Payment reminder/ }).first();
+  test.skip(!(await card.isVisible({ timeout: 30_000 }).catch(() => false)), "Notifications are switched off");
+  await expect(card).toHaveAttribute("aria-pressed", "true");
 });

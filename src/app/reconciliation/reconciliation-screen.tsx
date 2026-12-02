@@ -109,7 +109,7 @@ function VehicleCycleSection({
     // A section and a rule rather than a card. Border, radius and shadow each
     // say "separate object", and stamping them on all eight vehicles made the
     // frame mean nothing while burying the one round that needs attention.
-    <section className="border-t border-surface-border py-5 first:border-t-0 first:pt-0">
+    <section id={`vehicle-${cycle.vehicleId}`} className="scroll-mt-24 border-t border-surface-border py-5 first:border-t-0 first:pt-0">
       <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
         <div>
           <h2 className="text-base font-semibold text-text-primary">
@@ -304,13 +304,16 @@ function VehicleCycleSection({
 export function ReconciliationScreen({
   payload,
   shareTemplate,
+  payVehicleId,
 }: {
   payload: ReconciliationPayload;
   shareTemplate: string;
+  // Arriving from the dashboard's "Record payment", that vehicle's payment dialog is open.
+  payVehicleId?: string;
 }) {
   const [stockDialogVehicleId, setStockDialogVehicleId] = useState<string | null>(null);
   const [bulkDialogVehicleId, setBulkDialogVehicleId] = useState<string | null>(null);
-  const [paymentDialogVehicleId, setPaymentDialogVehicleId] = useState<string | null>(null);
+  const [paymentDialogVehicleId, setPaymentDialogVehicleId] = useState<string | null>(payVehicleId ?? null);
 
   const stockDialogCycle = payload.cycles.find((cycle) => cycle.vehicleId === stockDialogVehicleId);
   const bulkDialogVehicle = payload.vehicles.find((vehicle) => vehicle.id === bulkDialogVehicleId);

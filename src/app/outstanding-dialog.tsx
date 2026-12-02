@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { formatMoney, SummaryCard, type SummaryCardProps } from "@/app/summary-card";
+import { formatMoney } from "@/app/format-money";
 import { Dialog } from "@/components/admin/dialog";
 import type { OutstandingCustomer } from "@/lib/dashboard-outstanding";
 import { cn } from "@/lib/utils";
@@ -129,16 +129,18 @@ function sortRows(rows: OutstandingCustomer[], sort: SortKey) {
 
 // Who owes what, as of now. The vehicle and route filters narrow the list and its total together,
 // and the toolbar stays fixed while the list scrolls, so the total is always in view.
-export function OutstandingCard({
-  face,
+export function OutstandingDialog({
   customers,
+  initialRouteId,
+  onClose,
 }: {
-  face: Omit<SummaryCardProps, "onClick" | "hint">;
   customers: OutstandingCustomer[];
+  // Opened from a route's bar, the list starts on that route.
+  initialRouteId?: string;
+  onClose: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const [vehicles, setVehicles] = useState<Set<string>>(new Set());
-  const [routes, setRoutes] = useState<Set<string>>(new Set());
+  const [routes, setRoutes] = useState<Set<string>>(() => new Set(initialRouteId ? [initialRouteId] : []));
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<SortKey>("highest");
 
@@ -227,15 +229,13 @@ export function OutstandingCard({
   );
 
   return (
-    <>
-      <SummaryCard {...face} onClick={() => setOpen(true)} hint="Click for the customer list" />
       <Dialog
-        open={open}
+        open
         size="xl"
         title="Customer outstanding"
         description="Customers who owe on their latest bill, as of now."
         toolbar={toolbar}
-        onClose={() => setOpen(false)}
+        onClose={onClose}
       >
         {customers.length === 0 ? (
           <p className="py-16 text-center text-sm text-text-secondary">No customer owes anything right now.</p>
@@ -284,6 +284,5 @@ export function OutstandingCard({
           </table>
         )}
       </Dialog>
-    </>
   );
 }

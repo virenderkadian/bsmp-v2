@@ -23,6 +23,7 @@ export function WhatsAppTabs({
   wording,
   consentSummary,
   consentCustomers,
+  initialSend,
 }: {
   canSend: boolean;
   months: SendableMonth[];
@@ -35,6 +36,8 @@ export function WhatsAppTabs({
   wording: Record<string, { body: string; footer: string; buttonText: string | null }>;
   consentSummary: ConsentSummary;
   consentCustomers: ConsentCustomer[];
+  // The message type another screen asked to start on.
+  initialSend?: string;
 }) {
   const [activeTab, setActiveTab] = useState<WhatsAppTab>("send");
 
@@ -54,7 +57,7 @@ export function WhatsAppTabs({
 
       {/* Kept mounted so that looking at another tab does not throw away a half-built send. */}
       <div className={activeTab === "send" ? undefined : "hidden"}>
-        <SendPanel canSend={canSend} months={months} consentSummary={consentSummary} products={products} wording={wording} />
+        <SendPanel initialKind={initialSend} canSend={canSend} months={months} consentSummary={consentSummary} products={products} wording={wording} />
       </div>
       {activeTab === "outbox" ? (
         <OutboxPanel canSend={canSend} batches={batches} failed={failed} waiting={waiting} counts={counts} />

@@ -1,7 +1,7 @@
 import { getCurrentCityId } from "@/lib/current-city";
 import { resolveDashboardDate } from "@/lib/dashboard-date";
 import { getOutstandingCustomers, type OutstandingCustomer } from "@/lib/dashboard-outstanding";
-import { getReconciliationPayload } from "@/lib/reconciliation";
+import { getReconciliationPayload, type ReconciliationCycle } from "@/lib/reconciliation";
 import { withDbTimeout } from "@/lib/db-timeout";
 import { prisma } from "@/lib/prisma";
 
@@ -54,7 +54,15 @@ export type VehicleBalanceRow = {
   cashSale: string;
   received: string;
   balance: string;
+  // Stock and every route of the cycle are in. Until then the cash sale is not a real figure:
+  // deliveries without stock read as a shortage, stock without deliveries as a huge sale.
+  reconciled: boolean;
+  hasStock: boolean;
 };
+
+// One route on one day, summed in the database: what the 14-day trend and the comparison with
+// the previous week are worked out from.
+export type RouteDayTotal = { routeId: string; date: string; quantity: number; value: number };
 
 export type DashboardPayload = {
   dbConnected: boolean;
@@ -67,25 +75,30 @@ export type DashboardPayload = {
   deliveredValueToday: string;
   vehiclesReconciledToday: number;
   totalReconciliationVehicles: number;
+  // Across reconciled vehicles only.
   cashSaleTotalToday: string;
-  hasNegativeDifferenceToday: boolean;
 
   // Collections & receivables
   paymentsCollectedToday: string;
+  paymentCountToday: number;
+  // Verified payments from the 1st of the month up to the chosen date.
+  collectedThisMonth: string;
   customerOutstandingTotal: string;
-  vehicleCashSaleBalanceToday: string;
-
-  // This month's billing cycle
-  billsGeneratedThisMonth: number;
-  totalCustomersDueThisMonth: number;
-  totalBilledThisMonth: string;
-  totalCollectedThisMonth: string;
-  billsDraftCount: number;
-  billsLockedCount: number;
 
   // Last month's bills by status, so a month that was never finished stands out.
   // "Generated" means issued (generated or locked); cancelled bills are not counted.
-  previousMonthBills: { label: string; issued: number; locked: number; awaitingLock: number; draft: number };
+  previousMonthBills: {
+    month: string;
+    label: string;
+    issued: number;
+    locked: number;
+    awaitingLock: number;
+    draft: number;
+    // What was still owed on the issued bills when that month closed.
+    dueAtClose: string;
+  };
+
+  routeDayTotals: RouteDayTotal[];
 
   // Setup counts
   activeRoutes: number;
@@ -106,6 +119,12 @@ export type DashboardPayload = {
   error?: string;
 };
 
+// A shift with no route behind it has nothing to wait for.
+function isReconciled(cycle: ReconciliationCycle) {
+  const routes = [...cycle.eveningRoutes, ...cycle.morningRoutes];
+  return cycle.hasStockEntry && routes.length > 0 && routes.every((route) => route.hasEntry);
+}
+
 function fallbackPayload(today: string, error?: string): DashboardPayload {
   return {
     dbConnected: false,
@@ -117,17 +136,12 @@ function fallbackPayload(today: string, error?: string): DashboardPayload {
     vehiclesReconciledToday: 0,
     totalReconciliationVehicles: 0,
     cashSaleTotalToday: "0.00",
-    hasNegativeDifferenceToday: false,
     paymentsCollectedToday: "0.00",
+    paymentCountToday: 0,
+    collectedThisMonth: "0.00",
     customerOutstandingTotal: "0.00",
-    vehicleCashSaleBalanceToday: "0.00",
-    billsGeneratedThisMonth: 0,
-    totalCustomersDueThisMonth: 0,
-    totalBilledThisMonth: "0.00",
-    totalCollectedThisMonth: "0.00",
-    billsDraftCount: 0,
-    billsLockedCount: 0,
-    previousMonthBills: { label: "", issued: 0, locked: 0, awaitingLock: 0, draft: 0 },
+    previousMonthBills: { month: "", label: "", issued: 0, locked: 0, awaitingLock: 0, draft: 0, dueAtClose: "0.00" },
+    routeDayTotals: [],
     activeRoutes: 0,
     activeCustomers: 0,
     activeVehicles: 0,
@@ -164,9 +178,10 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       todaysEntries,
       verifiedPaymentsToday,
       outstanding,
-      customersDueThisMonth,
-      billsThisMonth,
+      monthPayments,
       previousMonthStatusCounts,
+      previousMonthDue,
+      routeDayRows,
       reconciliationToday,
     ] = await withDbTimeout(
       Promise.all([
@@ -205,16 +220,12 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
         prisma.payment.aggregate({
           where: { status: "VERIFIED", paymentDate: new Date(today), customer: { cityId } },
           _sum: { amount: true },
+          _count: { _all: true },
         }),
         getOutstandingCustomers(cityId),
-        prisma.monthlyRouteCustomerSequence.findMany({
-          where: { route: { cityId }, sequenceMonth: monthStart, status: "ACTIVE" },
-          distinct: ["customerId"],
-          select: { customerId: true },
-        }),
-        prisma.monthlyBill.findMany({
-          where: { route: { cityId }, billingMonth: monthStart },
-          select: { status: true, deliveryAmount: true, paymentAmount: true },
+        prisma.payment.aggregate({
+          where: { status: "VERIFIED", paymentDate: { gte: monthStart, lte: new Date(today) }, customer: { cityId } },
+          _sum: { amount: true },
         }),
         // A count per status in SQL, not the bills themselves.
         prisma.monthlyBill.groupBy({
@@ -222,6 +233,22 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
           where: { route: { cityId }, billingMonth: previousMonthStart },
           _count: { _all: true },
         }),
+        prisma.monthlyBill.aggregate({
+          where: { route: { cityId }, billingMonth: previousMonthStart, status: { in: ["GENERATED", "LOCKED"] }, closingBalance: { gt: 0 } },
+          _sum: { closingBalance: true },
+        }),
+        // One row per route per day for the last fortnight, never the delivery lines themselves.
+        prisma.$queryRaw<Array<{ routeId: string; entryDate: Date; quantity: unknown; value: unknown }>>`
+          SELECT e."routeId" AS "routeId", e."entryDate" AS "entryDate",
+            SUM(dp.quantity)::numeric AS "quantity", SUM(dp.quantity * dp."rateSnapshot")::numeric AS "value"
+          FROM "DailyRouteEntryLineProduct" dp
+          JOIN "DailyRouteEntryLine" dl ON dl.id = dp."lineId"
+          JOIN "DailyRouteEntry" e ON e.id = dl."entryId"
+          JOIN "Route" r ON r.id = e."routeId"
+          WHERE r."cityId" = ${cityId}::uuid
+            AND e."entryDate" > ${new Date(today)}::date - 14 AND e."entryDate" <= ${new Date(today)}::date
+          GROUP BY e."routeId", e."entryDate"
+        `,
         getReconciliationPayload({ cycleDate: today }),
       ]),
       "Dashboard request",
@@ -271,7 +298,13 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       })
       .filter((row): row is RouteSummaryRow => row !== null);
 
-    const vehicleCashSaleSummary: VehicleCashSaleRow[] = reconciliationToday.cycles
+    // Vehicles with nothing assigned and nothing recorded are not part of the day.
+    const cycles = reconciliationToday.cycles.filter(
+      (cycle) => cycle.eveningRoutes.length + cycle.morningRoutes.length > 0 || cycle.hasStockEntry,
+    );
+    const reconciledCycles = cycles.filter(isReconciled);
+
+    const vehicleCashSaleSummary: VehicleCashSaleRow[] = reconciledCycles
       .filter((cycle) => cycle.products.some((product) => Number(product.leftover) !== 0))
       .map((cycle) => ({
         vehicleId: cycle.vehicleId,
@@ -311,7 +344,7 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
 
     // Cash sale = the leftover milk of every vehicle, valued at the product's rate.
     const cashTotals = new Map<string, { name: string; unit: string; quantity: number; amount: number }>();
-    for (const cycle of reconciliationToday.cycles) {
+    for (const cycle of reconciledCycles) {
       for (const product of cycle.products) {
         const quantity = Number(product.leftover);
         if (quantity === 0) continue;
@@ -325,25 +358,7 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       .map(([productId, total]) => ({ productId, name: total.name, unit: total.unit, quantity: total.quantity.toFixed(3), amount: total.amount.toFixed(2) }))
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    const totalBilledThisMonth = billsThisMonth.reduce((sum, bill) => sum + Number(bill.deliveryAmount), 0);
-    const totalCollectedThisMonth = billsThisMonth.reduce((sum, bill) => sum + Number(bill.paymentAmount), 0);
-    const billsDraftCount = billsThisMonth.filter((bill) => bill.status === "DRAFT").length;
-    const billsLockedCount = billsThisMonth.filter((bill) => bill.status === "LOCKED").length;
-
-    const vehiclesReconciledToday = reconciliationToday.cycles.filter(
-      (cycle) => cycle.hasEveningEntry && cycle.hasMorningEntry && cycle.hasStockEntry,
-    ).length;
-    const cashSaleTotalToday = reconciliationToday.cycles.reduce(
-      (sum, cycle) => sum + Number(cycle.cashSaleAmount),
-      0,
-    );
-    const hasNegativeDifferenceToday = reconciliationToday.cycles.some(
-      (cycle) => Number(cycle.cashSaleAmount) < 0,
-    );
-    const vehicleCashSaleBalanceToday = reconciliationToday.cycles.reduce(
-      (sum, cycle) => sum + Number(cycle.balance),
-      0,
-    );
+    const cashSaleTotalToday = reconciledCycles.reduce((sum, cycle) => sum + Number(cycle.cashSaleAmount), 0);
 
     const routeReadiness: RouteReadinessRow[] = routes.map((route) => ({
       routeId: route.id,
@@ -363,19 +378,13 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       totalActiveRoutes: routes.length,
       deliveredQuantityToday: deliveredQuantityToday.toFixed(3),
       deliveredValueToday: deliveredValueToday.toFixed(2),
-      vehiclesReconciledToday,
-      totalReconciliationVehicles: reconciliationToday.cycles.length,
+      vehiclesReconciledToday: reconciledCycles.length,
+      totalReconciliationVehicles: cycles.length,
       cashSaleTotalToday: cashSaleTotalToday.toFixed(2),
-      hasNegativeDifferenceToday,
       paymentsCollectedToday: Number(verifiedPaymentsToday._sum.amount ?? 0).toFixed(2),
+      paymentCountToday: verifiedPaymentsToday._count._all,
+      collectedThisMonth: Number(monthPayments._sum.amount ?? 0).toFixed(2),
       customerOutstandingTotal: customerOutstandingTotal.toFixed(2),
-      vehicleCashSaleBalanceToday: vehicleCashSaleBalanceToday.toFixed(2),
-      billsGeneratedThisMonth: billsThisMonth.length,
-      totalCustomersDueThisMonth: customersDueThisMonth.length,
-      totalBilledThisMonth: totalBilledThisMonth.toFixed(2),
-      totalCollectedThisMonth: totalCollectedThisMonth.toFixed(2),
-      billsDraftCount,
-      billsLockedCount,
       previousMonthBills: (() => {
         const countOf = (status: string) =>
           previousMonthStatusCounts.find((row) => row.status === status)?._count._all ?? 0;
@@ -383,13 +392,21 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
         const awaitingLock = countOf("GENERATED");
 
         return {
-          label: previousMonthStart.toLocaleString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" }),
+          month: previousMonthStart.toISOString().slice(0, 7),
+          label: previousMonthStart.toLocaleString("en-IN", { month: "long", timeZone: "UTC" }),
           issued: locked + awaitingLock,
           locked,
           awaitingLock,
           draft: countOf("DRAFT"),
+          dueAtClose: Number(previousMonthDue._sum.closingBalance ?? 0).toFixed(2),
         };
       })(),
+      routeDayTotals: routeDayRows.map((row) => ({
+        routeId: row.routeId,
+        date: row.entryDate.toISOString().slice(0, 10),
+        quantity: Number(row.quantity),
+        value: Number(row.value),
+      })),
       activeRoutes: routes.length,
       activeCustomers: customerCount,
       activeVehicles: vehicleCount,
@@ -407,13 +424,15 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       deliveredByProduct,
       cashSaleByProduct,
       outstandingCustomers: outstanding.rows,
-      vehicleBalances: reconciliationToday.cycles.map((cycle) => ({
+      vehicleBalances: cycles.map((cycle) => ({
         vehicleId: cycle.vehicleId,
         vehicleCode: cycle.vehicleCode,
         vehicleName: cycle.vehicleName,
         cashSale: cycle.cashSaleAmount,
         received: cycle.paymentsReceived,
         balance: cycle.balance,
+        reconciled: isReconciled(cycle),
+        hasStock: cycle.hasStockEntry,
       })),
     };
   } catch (error) {

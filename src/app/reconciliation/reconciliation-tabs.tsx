@@ -36,12 +36,14 @@ export function ReconciliationTabs({
   cashReport,
   shareTemplate,
   wholeDayShareTemplate,
+  payVehicleId,
 }: {
   tab: ReconciliationTab;
   reconciliation: ReconciliationPayload | null;
   cashReport: CashReportPayload | null;
   shareTemplate: string;
   wholeDayShareTemplate: string;
+  payVehicleId?: string;
 }) {
   const { navigate } = useLoadingBar();
   const dateInputRef = useRef<HTMLInputElement>(null);
@@ -121,7 +123,7 @@ export function ReconciliationTabs({
           {reconciliation.error ? (
             <div className="text-sm text-rose-700">{reconciliation.error}</div>
           ) : null}
-          <ReconciliationScreen payload={reconciliation} shareTemplate={shareTemplate} />
+          <ReconciliationScreen payVehicleId={payVehicleId} payload={reconciliation} shareTemplate={shareTemplate} />
         </>
       ) : null}
 
