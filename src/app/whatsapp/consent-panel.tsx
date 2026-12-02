@@ -1,321 +1,346 @@
 "use client";
 
 import { useActionState, useMemo, useState } from "react";
-import { bulkOptInCustomers, toggleConsent, toggleUpdatesConsent, type WhatsAppActionState } from "@/app/whatsapp/actions";
+import { bulkOptInCustomers, type WhatsAppActionState } from "@/app/whatsapp/actions";
+import { CustomerSections, NumberList, ReachableList } from "@/app/whatsapp/consent-customer-list";
+import { activeFilterKeys, applyFilters, NO_FILTERS } from "@/app/whatsapp/consent-filters";
+import { ConsentToolbar } from "@/app/whatsapp/consent-toolbar";
+import { isReachable, isWrongNumber, matchesSearch, routeSummaries, sharedNumberCustomers, totals } from "@/app/whatsapp/consent-view";
 import { UpdatesOptInCard } from "@/app/whatsapp/updates-optin-card";
-import { ActionButton, PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
-import { routeOptionsFor, vehicleOptionsFor, type PickerRow } from "@/app/whatsapp/recipient-filter";
-import { SearchInput } from "@/components/admin/search-input";
-import { SelectInput } from "@/components/admin/select-input";
+import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
+import { MasterTabs } from "@/components/admin/master-tabs";
+import type { ConsentCustomer } from "@/lib/notifications/consent";
 import { cn } from "@/lib/utils";
-import type { ConsentCustomer, ConsentSummary } from "@/lib/notifications/consent";
 
 const initialState: WhatsAppActionState = { status: "idle" };
 
-// Timezone pinned for the same reason as in outbox-panel.tsx: an unpinned
-// format renders as UTC on the server and IST in the browser, which is a
-// hydration mismatch — and near midnight IST it also names the wrong day.
-function formatDate(value: Date | null) {
-  if (!value) return null;
-  return new Date(value).toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    timeZone: "Asia/Kolkata",
-  });
+type View =
+  | { type: "overview" }
+  | { type: "route"; routeId: string }
+  | { type: "missing" | "wrong" | "shared" | "notAsked" };
+
+const ROUTE_GRID = "md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,2fr)_6rem_5rem_5rem] md:items-center md:gap-4";
+const CARD = "rounded-lg border border-surface-border bg-surface";
+
+function Bar({ parts, className }: { parts: Array<{ share: number; tone: string }>; className?: string }) {
+  return (
+    <div className={cn("flex h-2 gap-0.5 overflow-hidden rounded-full bg-surface-muted", className)} aria-hidden="true">
+      {parts.map((part, index) => (
+        <div key={index} className={part.tone} style={{ width: `${part.share * 100}%` }} />
+      ))}
+    </div>
+  );
 }
 
-type Filter = "all" | "optedIn" | "notAsked" | "unreachable";
+const share = (part: number, whole: number) => (whole > 0 ? part / whole : 0);
 
-// One row's columns: customer, WhatsApp consent, delivery updates, payment updates, action.
-const ROW_GRID = "md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,1.3fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_auto] md:items-center md:gap-4";
+function Legend({ tone, count, text }: { tone: string; count: number; text: string }) {
+  return (
+    <span className="flex items-center gap-2 text-sm text-text-secondary">
+      <span className={cn("h-2.5 w-2.5 shrink-0 rounded-sm", tone)} />
+      <span className="font-medium tabular-nums text-text-primary">{count}</span>
+      {text}
+    </span>
+  );
+}
 
-export function ConsentPanel({
-  canSend,
-  summary,
-  customers,
-}: {
-  canSend: boolean;
-  summary: ConsentSummary;
-  customers: ConsentCustomer[];
-}) {
-  const [toggleState, toggleAction] = useActionState(toggleConsent, initialState);
-  const [updatesState, updatesAction] = useActionState(toggleUpdatesConsent, initialState);
-  const [bulkState, bulkAction, bulkPending] = useActionState(bulkOptInCustomers, initialState);
+function MessageCard({ title, detail, on, of, action }: { title: string; detail: string; on: number; of: number; action?: React.ReactNode }) {
+  return (
+    <div className={cn(CARD, "flex flex-col gap-3 p-4")}>
+      <div>
+        <h3 className="text-sm font-semibold text-text-primary">{title}</h3>
+        <p className="text-xs text-text-secondary">{detail}</p>
+      </div>
+      <p className="text-sm text-text-secondary">
+        <span className="text-2xl font-semibold tabular-nums text-text-primary">{on}</span> of {of} on
+      </p>
+      <Bar parts={[{ share: share(on, of), tone: "bg-status-success-text" }]} />
+      {action}
+    </div>
+  );
+}
+
+function Attention({ count, title, detail, button, onOpen }: { count: number; title: string; detail: string; button: string; onOpen: () => void }) {
+  if (count === 0) return null;
+  return (
+    <li className="flex flex-wrap items-center gap-4 px-4 py-3">
+      <span className="w-12 text-xl font-semibold tabular-nums text-status-warning-text">{count}</span>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium text-text-primary">{title}</p>
+        <p className="text-xs text-text-secondary">{detail}</p>
+      </div>
+      <SecondaryButton type="button" onClick={onOpen}>
+        {button}
+      </SecondaryButton>
+    </li>
+  );
+}
+
+export function ConsentPanel({ canSend, customers }: { canSend: boolean; customers: ConsentCustomer[] }) {
+  const [view, setView] = useState<View>({ type: "overview" });
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
-  const [routeId, setRouteId] = useState("");
-  const [vehicleId, setVehicleId] = useState("");
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [tab, setTab] = useState<"routes" | "customers">("routes");
+  const [updatesKind, setUpdatesKind] = useState<"delivery" | "payment" | null>(null);
+  const [message, setMessage] = useState<WhatsAppActionState>(initialState);
   const [showBulk, setShowBulk] = useState(false);
+  const [bulkState, bulkAction, bulkPending] = useActionState(bulkOptInCustomers, initialState);
 
-  // Each dropdown offers only what the other still allows, so no combination comes up empty.
-  const pickerRows = useMemo<PickerRow[]>(
-    () => customers.map(({ id, code, name, routeId, routeLabel, vehicleId, vehicleLabel }) => ({ id, code, name, detail: "", routeId, routeLabel, vehicleId, vehicleLabel })),
-    [customers],
+  const counts = useMemo(() => totals(customers), [customers]);
+  const routes = useMemo(() => routeSummaries(customers), [customers]);
+  const shared = useMemo(() => sharedNumberCustomers(customers), [customers]);
+  const sharedIds = useMemo(() => new Set(shared.map((customer) => customer.id)), [shared]);
+  const filtered = useMemo(() => applyFilters(customers, filters, sharedIds), [customers, filters, sharedIds]);
+
+  const open = (next: View) => {
+    setMessage(initialState);
+    setQuery("");
+    setFilters(NO_FILTERS);
+    setView(next);
+  };
+
+  const feedback = [message, bulkState].filter((state) => state.status !== "idle" && state.message);
+  const messages =
+    feedback.length > 0 ? (
+      <div role="status" className="space-y-1">
+        {feedback.map((state, index) => (
+          <p key={index} className={cn("text-sm", state.status === "error" ? "text-status-danger-text" : "text-status-success-text")}>
+            {state.message}
+          </p>
+        ))}
+      </div>
+    ) : null;
+
+  const back = (
+    <button type="button" onClick={() => open({ type: "overview" })} className="self-start text-sm font-medium text-accent hover:underline">
+      ← All routes
+    </button>
   );
-  const routeOptions = useMemo(() => routeOptionsFor(pickerRows, vehicleId), [pickerRows, vehicleId]);
-  const vehicleOptions = useMemo(() => vehicleOptionsFor(pickerRows, routeId), [pickerRows, routeId]);
 
-  // Route and vehicle narrow the whole screen, so the tab counts follow them.
-  const scoped = useMemo(
-    () =>
-      customers.filter(
-        (customer) => (!routeId || customer.routeId === routeId) && (!vehicleId || customer.vehicleId === vehicleId),
-      ),
-    [customers, routeId, vehicleId],
-  );
+  if (view.type === "route") {
+    const route = routes.find((entry) => entry.routeId === view.routeId);
+    const members = customers.filter((customer) => customer.routeId === view.routeId);
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    return (
+      <div className="flex flex-col gap-4">
+        {back}
+        <div>
+          <h2 className="text-base font-semibold text-text-primary">
+            {route?.routeLabel}
+            {route?.vehicleLabel ? ` · ${route.vehicleLabel}` : ""}
+          </h2>
+          <p className="text-sm tabular-nums text-text-secondary">
+            {members.length} customers · {route?.reachable ?? 0} reachable · {route?.missing ?? 0} without a usable number
+          </p>
+          <Bar
+            className="mt-2"
+            parts={[
+              { share: share(route?.reachable ?? 0, members.length), tone: "bg-status-success-text" },
+              { share: share(route?.missing ?? 0, members.length), tone: "bg-status-warning-text" },
+            ]}
+          />
+        </div>
+        <ConsentToolbar customers={members} query={query} onQuery={setQuery} filters={filters} onFilters={setFilters} placeholder="Search this route" withinRoute />
+        {messages}
+        <CustomerSections customers={applyFilters(members, filters, sharedIds).filter((customer) => matchesSearch(customer, query))} canSend={canSend} report={setMessage} />
+      </div>
+    );
+  }
 
-    return scoped.filter((customer) => {
-      if (filter === "unreachable" && !customer.unreachableReason) return false;
-      if (filter === "optedIn" && (customer.unreachableReason || !customer.optedInAt)) return false;
-      if (filter === "notAsked" && (customer.unreachableReason || customer.optedInAt)) return false;
-      if (!needle) return true;
+  if (view.type !== "overview") {
+    return (
+      <div className="flex flex-col gap-4">
+        {back}
+        {messages}
+        {view.type === "missing" ? (
+          <NumberList
+            title="On a route, no usable number"
+            hint="Grouped by route, in delivery order. Saving a number does not record consent"
+            customers={customers
+              .filter((customer) => !isReachable(customer) && customer.routeId)
+              .sort((a, b) => a.routeLabel.localeCompare(b.routeLabel) || a.sequenceNo - b.sequenceNo)}
+            report={setMessage}
+          />
+        ) : null}
+        {view.type === "wrong" ? (
+          <NumberList title="Numbers typed wrong" hint="Saved, but not a valid Indian mobile" customers={customers.filter(isWrongNumber)} report={setMessage} />
+        ) : null}
+        {view.type === "shared" ? (
+          <NumberList title="Numbers used by more than one customer" hint="Customers with the same number are next to each other" customers={shared} report={setMessage} />
+        ) : null}
+        {view.type === "notAsked" ? (
+          <ReachableList customers={customers.filter((customer) => isReachable(customer) && !customer.optedInAt)} canSend={canSend} report={setMessage} />
+        ) : null}
+      </div>
+    );
+  }
 
-      return (
-        customer.code.toLowerCase().includes(needle) ||
-        customer.name.toLowerCase().includes(needle) ||
-        (customer.mobile ?? "").includes(needle)
-      );
-    });
-  }, [scoped, query, filter]);
-
-  const countOf = (test: (customer: ConsentCustomer) => boolean) => scoped.filter(test).length;
-  const tabs: Array<{ key: Filter; label: string; count: number }> = [
-    { key: "all", label: "All customers", count: scoped.length },
-    { key: "optedIn", label: "Opted in", count: countOf((c) => !c.unreachableReason && Boolean(c.optedInAt)) },
-    { key: "notAsked", label: "Not asked yet", count: countOf((c) => !c.unreachableReason && !c.optedInAt) },
-    { key: "unreachable", label: "No usable number", count: countOf((c) => Boolean(c.unreachableReason)) },
-  ];
-
-  const messages = [toggleState, bulkState, updatesState].filter(
-    (state) => state.status !== "idle" && state.message,
+  // The route lines count only the customers the filters let through.
+  const shownRoutes = routeSummaries(filtered);
+  const found = filtered.filter((customer) => matchesSearch(customer, query));
+  // Typing a name is asking for that customer, whichever tab is open.
+  const showCustomers = tab === "customers" || Boolean(query.trim());
+  const updateAction = (kind: "delivery" | "payment") => (
+    <SecondaryButton type="button" onClick={() => setUpdatesKind(updatesKind === kind ? null : kind)}>
+      {updatesKind === kind ? "Close" : "Turn on for customers"}
+    </SecondaryButton>
   );
 
   return (
-    <div className="space-y-4">
-      <section className="rounded-lg border border-surface-border bg-surface p-4">
-        <h2 className="text-base font-semibold text-text-primary">Customer consent</h2>
-        <p className="mt-1 text-sm text-text-secondary">
-          A customer can only be messaged after they agree, and the date they agreed is recorded here. Nothing is
-          queued for a customer without that date.
+    <div className="flex flex-col gap-4">
+      <section className={cn(CARD, "p-4 md:p-6")}>
+        <p className="text-sm text-text-secondary">
+          <span className="text-3xl font-semibold tabular-nums text-text-primary">{counts.bills}</span> of {counts.total} customers can get WhatsApp messages
         </p>
-        <p className="mt-2 text-xs text-text-muted tabular-nums">
-          {summary.deliveryUpdatesOptedIn} allow delivery updates · {summary.paymentUpdatesOptedIn} allow payment updates
-        </p>
-
-        {summary.eligibleNotOptedIn > 0 && canSend ? (
-          <div className="mt-4 rounded-md border border-surface-border bg-surface-muted p-3">
-            {showBulk ? (
-              <form action={bulkAction} className="space-y-3">
-                <p className="text-sm text-text-primary">
-                  This records consent for <strong className="font-semibold tabular-nums">{summary.eligibleNotOptedIn} customers</strong>{" "}
-                  who have a usable number and were never asked. Anyone who previously opted out is left alone.
-                </p>
-                <input
-                  name="confirm"
-                  placeholder="Type OPT IN ALL to confirm"
-                  aria-label="Type OPT IN ALL to confirm"
-                  className="h-10 w-full rounded-md border border-surface-border-strong bg-surface px-3 text-sm text-text-primary outline-none transition placeholder:text-text-muted focus:border-accent sm:max-w-xs"
-                  autoComplete="off"
-                />
-                <div className="flex gap-2">
-                  <PrimaryButton type="submit" disabled={bulkPending}>
-                    {bulkPending ? "Opting in…" : "Confirm"}
-                  </PrimaryButton>
-                  <SecondaryButton type="button" onClick={() => setShowBulk(false)}>
-                    Cancel
-                  </SecondaryButton>
-                </div>
-              </form>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-sm text-text-secondary">
-                  <span className="font-medium tabular-nums text-text-primary">{summary.eligibleNotOptedIn} customers</span>{" "}
-                  have a usable number and were never asked.
-                </p>
-                <SecondaryButton type="button" onClick={() => setShowBulk(true)}>
-                  Opt in all {summary.eligibleNotOptedIn}
-                </SecondaryButton>
-              </div>
-            )}
-          </div>
-        ) : null}
-
-        {messages.length > 0 ? (
-          <div role="status" className="mt-3 space-y-1">
-            {messages.map((state, index) => (
-              <p
-                key={index}
-                className={cn("text-sm", state.status === "error" ? "text-status-danger-text" : "text-status-success-text")}
-              >
-                {state.message}
-              </p>
-            ))}
-          </div>
-        ) : null}
+        <Bar
+          className="mt-4 h-3"
+          parts={[
+            { share: share(counts.bills, counts.total), tone: "bg-status-success-text" },
+            { share: share(counts.notAsked, counts.total), tone: "bg-accent" },
+            { share: share(counts.missingOnRoute, counts.total), tone: "bg-status-warning-text" },
+            { share: share(counts.missingNoRoute, counts.total), tone: "bg-text-muted" },
+          ]}
+        />
+        <div className="mt-4 flex flex-col gap-2 md:flex-row md:flex-wrap md:gap-6">
+          <Legend tone="bg-status-success-text" count={counts.bills} text="reachable and agreed" />
+          {counts.notAsked > 0 ? <Legend tone="bg-accent" count={counts.notAsked} text="reachable, not agreed yet" /> : null}
+          <Legend tone="bg-status-warning-text" count={counts.missingOnRoute} text="on a route, no usable number" />
+          <Legend tone="bg-text-muted" count={counts.missingNoRoute} text="on no route, no usable number" />
+        </div>
       </section>
 
-      <details className="group rounded-lg border border-surface-border bg-surface">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
-          <span>
-            <span className="block text-sm font-medium text-text-primary">Delivery and payment updates</span>
-            <span className="block text-xs text-text-secondary">
-              Record consent for many customers at once, by route or vehicle
-            </span>
-          </span>
-          <span className="text-xs text-text-muted group-open:hidden">Show</span>
-          <span className="hidden text-xs text-text-muted group-open:inline">Hide</span>
-        </summary>
-        <div className="space-y-4 border-t border-surface-border p-4">
-          <UpdatesOptInCard canSend={canSend} kind="delivery" />
-          <UpdatesOptInCard canSend={canSend} kind="payment" />
-        </div>
-      </details>
+      <div className="grid gap-4 md:grid-cols-3">
+        <MessageCard title="Bills and reminders" detail="Monthly bill and payment reminder" on={counts.bills} of={counts.reachable} />
+        <MessageCard title="Delivery updates" detail="“Your delivery is completed”" on={counts.delivery} of={counts.bills} action={updateAction("delivery")} />
+        <MessageCard title="Payment updates" detail="“We received your payment”" on={counts.payment} of={counts.bills} action={updateAction("payment")} />
+      </div>
+      {updatesKind ? <UpdatesOptInCard key={updatesKind} canSend={canSend} kind={updatesKind} /> : null}
 
-      <section className="space-y-3">
-        <div role="tablist" aria-label="Filter customers by consent" className="flex flex-wrap gap-2">
-          {tabs.map((tab) => {
-            const active = filter === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilter(tab.key)}
-                className={cn(
-                  "inline-flex h-8 items-center gap-2 rounded-md border px-3 text-sm transition-colors",
-                  active
-                    ? "border-accent bg-accent-soft font-medium text-accent-soft-text"
-                    : "border-surface-border-strong bg-surface text-text-secondary hover:bg-surface-muted",
-                )}
-              >
-                {tab.label}
-                <span className="tabular-nums text-text-muted">{tab.count}</span>
-              </button>
-            );
-          })}
-        </div>
+      {messages}
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_1fr_1fr]">
-          <SearchInput
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search by code, name or mobile number"
-          />
-          <SelectInput
-            aria-label="Route"
-            value={routeId}
-            onChange={(event) => setRouteId(event.target.value)}
-            placeholder="All routes"
-            options={routeOptions}
-          />
-          <SelectInput
-            aria-label="Vehicle"
-            value={vehicleId}
-            onChange={(event) => setVehicleId(event.target.value)}
-            placeholder="All vehicles"
-            options={vehicleOptions}
-          />
-        </div>
-
-        <div className="max-h-[65vh] overflow-y-auto overscroll-contain rounded-lg border border-surface-border bg-surface">
-          <div
-            className={cn(
-              "sticky top-0 z-10 hidden border-b border-surface-border bg-surface-muted px-4 py-2 text-xs font-medium text-text-secondary",
-              ROW_GRID,
-              "md:grid",
-            )}
-          >
-            <span>Customer</span>
-            <span>WhatsApp consent</span>
-            <span>Delivery updates</span>
-            <span>Payment updates</span>
-            <span className="text-right">Consent</span>
-          </div>
-
+      {counts.missingOnRoute + counts.wrong + shared.length + counts.notAsked > 0 ? (
+        <section className={cn(CARD, "overflow-hidden")}>
+          <h2 className="border-b border-surface-border px-4 py-3 text-sm font-semibold text-text-primary">Needs your attention</h2>
           <ul className="divide-y divide-surface-border">
-            {filtered.map((customer) => {
-              const optedInOn = formatDate(customer.optedInAt);
-              const reachable = !customer.unreachableReason;
-
-              return (
-                <li key={customer.id} className={cn("flex flex-col gap-2 px-4 py-3", ROW_GRID)}>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-text-primary">{customer.name}</p>
-                    <p className="truncate text-xs tabular-nums text-text-secondary">
-                      {customer.code}
-                      {customer.mobile ? ` · ${customer.mobile}` : ""}
-                    </p>
-                  </div>
-
-                  <div className="text-sm">
-                    {customer.unreachableReason ? (
-                      <span className="text-status-danger-text">{customer.unreachableReason}</span>
-                    ) : optedInOn ? (
-                      <span className="text-status-success-text">Opted in · {optedInOn}</span>
-                    ) : (
-                      <span className="text-text-secondary">Not asked yet</span>
-                    )}
-                  </div>
-
-                  {(["delivery", "payment"] as const).map((kind) => {
-                    const on = kind === "delivery" ? customer.deliveryOptedInAt : customer.paymentOptedInAt;
-                    const onDate = formatDate(on);
-                    const canChange = canSend && reachable && Boolean(customer.optedInAt);
-
-                    return (
-                      <div key={kind} className="flex items-center justify-between gap-2 md:justify-start">
-                        <span className="text-xs text-text-secondary md:hidden">
-                          {kind === "delivery" ? "Delivery updates" : "Payment updates"}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <span className={cn("text-sm", onDate ? "text-status-success-text" : "text-text-muted")}>
-                            {onDate ? `On · ${onDate}` : reachable && customer.optedInAt ? "Off" : "–"}
-                          </span>
-                          {canChange ? (
-                            <form action={updatesAction}>
-                              <input type="hidden" name="customerId" value={customer.id} />
-                              <input type="hidden" name="kind" value={kind} />
-                              <input type="hidden" name="optIn" value={on ? "false" : "true"} />
-                              <ActionButton type="submit" aria-label={`${on ? "Turn off" : "Turn on"} ${kind} updates for ${customer.name}`}>
-                                {on ? "Turn off" : "Turn on"}
-                              </ActionButton>
-                            </form>
-                          ) : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  <div className="flex md:justify-end">
-                    {canSend && reachable ? (
-                      <form action={toggleAction}>
-                        <input type="hidden" name="customerId" value={customer.id} />
-                        <input type="hidden" name="optIn" value={customer.optedInAt ? "false" : "true"} />
-                        <ActionButton type="submit" aria-label={`${customer.optedInAt ? "Opt out" : "Opt in"} ${customer.name}`}>
-                          {customer.optedInAt ? "Opt out" : "Opt in"}
-                        </ActionButton>
-                      </form>
-                    ) : null}
-                  </div>
-                </li>
-              );
-            })}
+            <Attention count={counts.missingOnRoute} title="Customers on a route have no usable number" detail="They get no bill on WhatsApp" button="Add numbers" onOpen={() => open({ type: "missing" })} />
+            <Attention count={counts.wrong} title="Numbers typed wrong" detail="Saved, but not a valid Indian mobile" button="Review" onOpen={() => open({ type: "wrong" })} />
+            <Attention count={shared.length} title="Customers sharing a number" detail="One phone can receive several bills" button="Review" onOpen={() => open({ type: "shared" })} />
+            <Attention count={counts.notAsked} title="Reachable customers who have not agreed" detail="Nothing is sent to them" button="Review" onOpen={() => open({ type: "notAsked" })} />
           </ul>
-
-          {filtered.length === 0 ? (
-            <p className="px-4 py-6 text-center text-sm text-text-secondary">No customers match.</p>
+          {counts.notAsked > 0 && canSend ? (
+            <div className="border-t border-surface-border bg-surface-muted px-4 py-3">
+              {showBulk ? (
+                <form action={bulkAction} className="space-y-3">
+                  <p className="text-sm text-text-primary">
+                    This records consent for <strong className="font-semibold tabular-nums">{counts.notAsked} customers</strong> who have a usable
+                    number and were never asked. Anyone who previously opted out is left alone.
+                  </p>
+                  <input
+                    name="confirm"
+                    placeholder="Type OPT IN ALL to confirm"
+                    aria-label="Type OPT IN ALL to confirm"
+                    autoComplete="off"
+                    className="h-10 w-full rounded-md border border-surface-border-strong bg-surface px-3 text-sm text-text-primary outline-none focus:border-accent sm:max-w-xs"
+                  />
+                  <div className="flex gap-2">
+                    <PrimaryButton type="submit" disabled={bulkPending}>
+                      {bulkPending ? "Opting in…" : "Confirm"}
+                    </PrimaryButton>
+                    <SecondaryButton type="button" onClick={() => setShowBulk(false)}>
+                      Cancel
+                    </SecondaryButton>
+                  </div>
+                </form>
+              ) : (
+                <SecondaryButton type="button" onClick={() => setShowBulk(true)}>
+                  Opt in all {counts.notAsked}
+                </SecondaryButton>
+              )}
+            </div>
           ) : null}
-        </div>
+        </section>
+      ) : null}
 
-        <p className="text-xs text-text-muted tabular-nums">
-          Showing {filtered.length} of {customers.length}{routeId || vehicleId ? " · filtered by route or vehicle" : ""}
-        </p>
-      </section>
+      <ConsentToolbar customers={customers} query={query} onQuery={setQuery} filters={filters} onFilters={setFilters} placeholder="Search any customer by code, name or number" />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <MasterTabs
+          activeValue={showCustomers ? "customers" : "routes"}
+          tabs={[
+            { value: "routes", label: "Routes", count: shownRoutes.length },
+            { value: "customers", label: "Customers", count: found.length },
+          ]}
+          onChange={(next) => {
+            if (next === "routes") setQuery("");
+            setTab(next);
+          }}
+        />
+        {activeFilterKeys(filters).length > 0 ? (
+          <p className="text-xs tabular-nums text-text-secondary">
+            Showing {found.length} of {customers.length} customers. The totals above are for the whole city
+          </p>
+        ) : null}
+      </div>
+
+      {showCustomers ? (
+        <CustomerSections customers={found} canSend={canSend} report={setMessage} />
+      ) : (
+        <section className={cn(CARD, "overflow-hidden")}>
+          <h2 className="border-b border-surface-border px-4 py-3 text-sm font-semibold text-text-primary">Routes, most missing numbers first</h2>
+          <div className="max-h-[60vh] overflow-y-auto overscroll-contain">
+            <div className={cn("sticky top-0 z-10 hidden border-b border-surface-border bg-surface-muted px-4 py-2 text-xs font-medium text-text-secondary", ROUTE_GRID, "md:grid")}>
+              <span>Route</span>
+              <span>Vehicle</span>
+              <span>Reachable of customers</span>
+              <span>No number</span>
+              <span>Delivery</span>
+              <span>Payment</span>
+            </div>
+            <ul className="divide-y divide-surface-border">
+              {shownRoutes.map((route) => (
+                <li key={route.routeId || "none"}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // The route opens with the same message filters still applied.
+                      setMessage(initialState);
+                      setView({ type: "route", routeId: route.routeId });
+                    }}
+                    className={cn("flex w-full flex-col gap-2 px-4 py-3 text-left text-sm transition-colors hover:bg-surface-muted", ROUTE_GRID)}
+                  >
+                    <span className="font-medium text-text-primary">{route.routeLabel}</span>
+                    <span className="text-text-secondary">{route.vehicleLabel || "–"}</span>
+                    <span className="flex items-center gap-3">
+                      <Bar
+                        className="flex-1"
+                        parts={[
+                          { share: share(route.reachable, route.total), tone: "bg-status-success-text" },
+                          { share: share(route.missing, route.total), tone: "bg-status-warning-text" },
+                        ]}
+                      />
+                      <span className="w-20 text-right tabular-nums text-text-primary">
+                        {route.reachable} / {route.total}
+                      </span>
+                    </span>
+                    <span className={cn("tabular-nums", route.missing > 0 ? "text-status-warning-text" : "text-text-muted")}>
+                      {route.missing} <span className="md:hidden">without a number</span>
+                    </span>
+                    <span className="tabular-nums text-text-secondary">
+                      <span className="md:hidden">Delivery updates </span>
+                      {route.delivery} on
+                    </span>
+                    <span className="tabular-nums text-text-secondary">
+                      <span className="md:hidden">Payment updates </span>
+                      {route.payment} on
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {shownRoutes.length === 0 ? <p className="px-4 py-6 text-center text-sm text-text-secondary">No routes</p> : null}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

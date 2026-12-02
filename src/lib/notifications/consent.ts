@@ -91,6 +91,10 @@ export type ConsentCustomer = {
   routeLabel: string;
   vehicleId: string;
   vehicleLabel: string;
+  sequenceNo: number;
+  shift: string;
+  // The number WhatsApp would use, blank when there is no usable one.
+  msisdn: string;
 };
 
 export async function getConsentCustomers(cityId: string): Promise<ConsentCustomer[]> {
@@ -119,9 +123,58 @@ export async function getConsentCustomers(cityId: string): Promise<ConsentCustom
       deliveryOptedInAt: customer.deliveryUpdatesOptInAt,
       paymentOptedInAt: customer.paymentUpdatesOptInAt,
       unreachableReason: phone.ok ? null : phone.reason,
+      msisdn: phone.ok ? phone.msisdn : "",
       ...(routes.get(customer.id) ?? NO_ROUTE),
     };
   });
+}
+
+// A mobile number typed on the Consent tab. Only a number WhatsApp can use is accepted, it
+// is stored as its ten digits, and consent is left exactly as it was.
+export async function setCustomerMobile(input: {
+  cityId: string;
+  customerId: string;
+  mobile: string;
+}): Promise<{ mobile: string; alsoUsedBy: string[] }> {
+  const phone = normalizeIndianMobile(input.mobile);
+  if (!phone.ok) {
+    throw new Error(phone.reason);
+  }
+  const mobile = phone.msisdn.slice(2);
+
+  const customer = await prisma.customer.findFirst({
+    where: { id: input.customerId, cityId: input.cityId },
+    select: { code: true, name: true, mobile: true },
+  });
+  if (!customer) {
+    throw new Error("Customer not found in the active city.");
+  }
+
+  // Numbers are stored as typed, so narrow in SQL on the last digits and compare properly.
+  const similar = await prisma.customer.findMany({
+    where: { cityId: input.cityId, isActive: true, id: { not: input.customerId }, mobile: { contains: mobile.slice(-4) } },
+    select: { code: true, mobile: true },
+  });
+  const alsoUsedBy = similar
+    .filter((other) => {
+      const theirs = normalizeIndianMobile(other.mobile);
+      return theirs.ok && theirs.msisdn === phone.msisdn;
+    })
+    .map((other) => other.code);
+
+  await prisma.customer.update({ where: { id: input.customerId }, data: { mobile } });
+
+  await logAudit(prisma, {
+    cityId: input.cityId,
+    entityType: "Customer",
+    entityId: input.customerId,
+    action: "CUSTOMER_MOBILE_UPDATE",
+    summary: `${customer.code} ${customer.name} mobile number ${customer.mobile?.trim() ? "changed" : "added"}`,
+    before: { mobile: customer.mobile },
+    after: { mobile },
+  });
+
+  return { mobile, alsoUsedBy };
 }
 
 export async function setCustomerConsent(input: {

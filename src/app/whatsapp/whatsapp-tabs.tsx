@@ -73,9 +73,7 @@ export function WhatsAppTabs({
         <OutboxPanel canSend={canSend} batches={batches} failed={failed} waiting={waiting} />
       ) : null}
       {activeTab === "templates" ? <TemplatesPanel /> : null}
-      {activeTab === "consent" ? (
-        <ConsentPanel canSend={canSend} summary={consentSummary} customers={consentCustomers} />
-      ) : null}
+      {activeTab === "consent" ? <ConsentPanel canSend={canSend} customers={consentCustomers} /> : null}
     </>
   );
 }

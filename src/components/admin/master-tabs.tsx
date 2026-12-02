@@ -18,7 +18,7 @@ export function MasterTabs<TValue extends string>({
   className?: string;
 }) {
   return (
-    <div className={cn("inline-flex w-fit items-center gap-1 self-start rounded-lg border border-surface-border bg-surface-muted p-1", className)}>
+    <div className={cn("inline-flex w-fit max-w-full items-center gap-1 self-start overflow-x-auto rounded-lg border border-surface-border bg-surface-muted p-1", className)}>
       {tabs.map((tab) => {
         const isActive = activeValue === tab.value;
 
@@ -28,7 +28,7 @@ export function MasterTabs<TValue extends string>({
             type="button"
             onClick={() => onChange(tab.value)}
             className={cn(
-              "inline-flex h-8 items-center gap-2 rounded-md px-3.5 text-sm font-medium transition",
+              "shrink-0 whitespace-nowrap inline-flex h-8 items-center gap-2 rounded-md px-3.5 text-sm font-medium transition",
               isActive ? "bg-surface text-accent-soft-text shadow-sm" : "text-text-secondary hover:text-text-primary",
             )}
           >

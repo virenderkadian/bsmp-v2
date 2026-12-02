@@ -12,6 +12,9 @@ export type CustomerRoute = {
   routeLabel: string;
   vehicleId: string;
   vehicleLabel: string;
+  // Delivery order on that route, 0 when on no route.
+  sequenceNo: number;
+  shift: string;
 };
 
 function istMonth(now: Date): string {
@@ -26,7 +29,8 @@ export async function getCustomerRoutes(cityId: string, now = new Date()): Promi
         customerId: true,
         routeId: true,
         billsHere: true,
-        route: { select: { code: true, name: true, vehicle: { select: { id: true, code: true, name: true } } } },
+        sequenceNo: true,
+        route: { select: { code: true, name: true, shift: true, vehicle: { select: { id: true, code: true, name: true } } } },
       },
     }),
     "Loading customer routes",
@@ -47,9 +51,11 @@ export async function getCustomerRoutes(cityId: string, now = new Date()): Promi
         routeLabel: `${row.route.code} - ${row.route.name}`,
         vehicleId: row.route.vehicle.id,
         vehicleLabel: `${row.route.vehicle.code} - ${row.route.vehicle.name}`,
+        sequenceNo: row.sequenceNo,
+        shift: row.route.shift,
       },
     ]),
   );
 }
 
-export const NO_ROUTE: CustomerRoute = { routeId: "", routeLabel: "", vehicleId: "", vehicleLabel: "" };
+export const NO_ROUTE: CustomerRoute = { routeId: "", routeLabel: "", vehicleId: "", vehicleLabel: "", sequenceNo: 0, shift: "" };

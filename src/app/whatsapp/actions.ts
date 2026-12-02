@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getCurrentCityId } from "@/lib/current-city";
 import { getCurrentUser } from "@/lib/current-user";
-import { bulkOptIn, bulkOptInUpdates, planUpdatesOptIn, setCustomerConsent, setUpdatesConsent, type UpdatesKind } from "@/lib/notifications/consent";
+import { bulkOptIn, bulkOptInUpdates, planUpdatesOptIn, setCustomerConsent, setCustomerMobile, setUpdatesConsent, type UpdatesKind } from "@/lib/notifications/consent";
 import { enqueueDeliveryUpdates, planDeliveryUpdates, readableDay } from "@/lib/notifications/delivery-updates";
 import { enqueueNotice, isNoticeTemplate, planNoticeAudience } from "@/lib/notifications/notices";
 import { enqueuePaymentUpdates, modeLabel, planPaymentUpdates } from "@/lib/notifications/payment-updates";
@@ -179,6 +179,25 @@ export async function toggleConsent(
       status: "error",
       message: error instanceof Error ? error.message : "Unable to update consent.",
     };
+  }
+}
+
+export async function saveCustomerMobileAction(customerId: string, mobile: string): Promise<WhatsAppActionState> {
+  try {
+    await requireSendPermission();
+    const id = z.string().uuid().safeParse(customerId);
+    if (!id.success) return { status: "error", message: "Missing customer." };
+
+    const result = await setCustomerMobile({ cityId: await getCurrentCityId(), customerId: id.data, mobile });
+    revalidatePath("/whatsapp");
+    revalidatePath("/customers");
+
+    return {
+      status: "success",
+      message: `Saved ${result.mobile}.${result.alsoUsedBy.length > 0 ? ` The same number is also on ${result.alsoUsedBy.join(", ")}.` : ""}`,
+    };
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : "Unable to save the number." };
   }
 }
 
