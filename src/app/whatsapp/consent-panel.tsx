@@ -4,7 +4,9 @@ import { useActionState, useMemo, useState } from "react";
 import { bulkOptInCustomers, toggleConsent, toggleUpdatesConsent, type WhatsAppActionState } from "@/app/whatsapp/actions";
 import { UpdatesOptInCard } from "@/app/whatsapp/updates-optin-card";
 import { ActionButton, PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
+import { routeOptionsFor, vehicleOptionsFor, type PickerRow } from "@/app/whatsapp/recipient-filter";
 import { SearchInput } from "@/components/admin/search-input";
+import { SelectInput } from "@/components/admin/select-input";
 import { cn } from "@/lib/utils";
 import type { ConsentCustomer, ConsentSummary } from "@/lib/notifications/consent";
 
@@ -42,12 +44,31 @@ export function ConsentPanel({
   const [bulkState, bulkAction, bulkPending] = useActionState(bulkOptInCustomers, initialState);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [routeId, setRouteId] = useState("");
+  const [vehicleId, setVehicleId] = useState("");
   const [showBulk, setShowBulk] = useState(false);
+
+  // Each dropdown offers only what the other still allows, so no combination comes up empty.
+  const pickerRows = useMemo<PickerRow[]>(
+    () => customers.map(({ id, code, name, routeId, routeLabel, vehicleId, vehicleLabel }) => ({ id, code, name, detail: "", routeId, routeLabel, vehicleId, vehicleLabel })),
+    [customers],
+  );
+  const routeOptions = useMemo(() => routeOptionsFor(pickerRows, vehicleId), [pickerRows, vehicleId]);
+  const vehicleOptions = useMemo(() => vehicleOptionsFor(pickerRows, routeId), [pickerRows, routeId]);
+
+  // Route and vehicle narrow the whole screen, so the tab counts follow them.
+  const scoped = useMemo(
+    () =>
+      customers.filter(
+        (customer) => (!routeId || customer.routeId === routeId) && (!vehicleId || customer.vehicleId === vehicleId),
+      ),
+    [customers, routeId, vehicleId],
+  );
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
 
-    return customers.filter((customer) => {
+    return scoped.filter((customer) => {
       if (filter === "unreachable" && !customer.unreachableReason) return false;
       if (filter === "optedIn" && (customer.unreachableReason || !customer.optedInAt)) return false;
       if (filter === "notAsked" && (customer.unreachableReason || customer.optedInAt)) return false;
@@ -59,13 +80,14 @@ export function ConsentPanel({
         (customer.mobile ?? "").includes(needle)
       );
     });
-  }, [customers, query, filter]);
+  }, [scoped, query, filter]);
 
+  const countOf = (test: (customer: ConsentCustomer) => boolean) => scoped.filter(test).length;
   const tabs: Array<{ key: Filter; label: string; count: number }> = [
-    { key: "all", label: "All customers", count: summary.total },
-    { key: "optedIn", label: "Opted in", count: summary.optedIn },
-    { key: "notAsked", label: "Not asked yet", count: summary.eligibleNotOptedIn },
-    { key: "unreachable", label: "No usable number", count: summary.unreachable },
+    { key: "all", label: "All customers", count: scoped.length },
+    { key: "optedIn", label: "Opted in", count: countOf((c) => !c.unreachableReason && Boolean(c.optedInAt)) },
+    { key: "notAsked", label: "Not asked yet", count: countOf((c) => !c.unreachableReason && !c.optedInAt) },
+    { key: "unreachable", label: "No usable number", count: countOf((c) => Boolean(c.unreachableReason)) },
   ];
 
   const messages = [toggleState, bulkState, updatesState].filter(
@@ -178,16 +200,32 @@ export function ConsentPanel({
           })}
         </div>
 
-        <SearchInput
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search by code, name or mobile number"
-        />
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_1fr_1fr]">
+          <SearchInput
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search by code, name or mobile number"
+          />
+          <SelectInput
+            aria-label="Route"
+            value={routeId}
+            onChange={(event) => setRouteId(event.target.value)}
+            placeholder="All routes"
+            options={routeOptions}
+          />
+          <SelectInput
+            aria-label="Vehicle"
+            value={vehicleId}
+            onChange={(event) => setVehicleId(event.target.value)}
+            placeholder="All vehicles"
+            options={vehicleOptions}
+          />
+        </div>
 
-        <div className="overflow-hidden rounded-lg border border-surface-border bg-surface">
+        <div className="max-h-[65vh] overflow-y-auto overscroll-contain rounded-lg border border-surface-border bg-surface">
           <div
             className={cn(
-              "hidden border-b border-surface-border bg-surface-muted px-4 py-2 text-xs font-medium text-text-secondary",
+              "sticky top-0 z-10 hidden border-b border-surface-border bg-surface-muted px-4 py-2 text-xs font-medium text-text-secondary",
               ROW_GRID,
               "md:grid",
             )}
@@ -275,7 +313,7 @@ export function ConsentPanel({
         </div>
 
         <p className="text-xs text-text-muted tabular-nums">
-          Showing {filtered.length} of {customers.length}
+          Showing {filtered.length} of {customers.length}{routeId || vehicleId ? " · filtered by route or vehicle" : ""}
         </p>
       </section>
     </div>

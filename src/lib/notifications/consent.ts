@@ -85,10 +85,17 @@ export type ConsentCustomer = {
   deliveryOptedInAt: Date | null;
   paymentOptedInAt: Date | null;
   unreachableReason: string | null;
+  // This month's route and vehicle, so the list can be narrowed to one. Blank when the
+  // customer is on no route this month.
+  routeId: string;
+  routeLabel: string;
+  vehicleId: string;
+  vehicleLabel: string;
 };
 
 export async function getConsentCustomers(cityId: string): Promise<ConsentCustomer[]> {
-  const customers = await withDbTimeout(
+  const [customers, routes] = await Promise.all([
+    withDbTimeout(
     prisma.customer.findMany({
       where: { cityId, isActive: true },
       select: { id: true, code: true, name: true, mobile: true, whatsappOptInAt: true, deliveryUpdatesOptInAt: true, paymentUpdatesOptInAt: true },
@@ -96,7 +103,9 @@ export async function getConsentCustomers(cityId: string): Promise<ConsentCustom
     }),
     "Loading customers for consent",
     10_000,
-  );
+    ),
+    getCustomerRoutes(cityId),
+  ]);
 
   return customers.map((customer) => {
     const phone = normalizeIndianMobile(customer.mobile);
@@ -110,6 +119,7 @@ export async function getConsentCustomers(cityId: string): Promise<ConsentCustom
       deliveryOptedInAt: customer.deliveryUpdatesOptInAt,
       paymentOptedInAt: customer.paymentUpdatesOptInAt,
       unreachableReason: phone.ok ? null : phone.reason,
+      ...(routes.get(customer.id) ?? NO_ROUTE),
     };
   });
 }
