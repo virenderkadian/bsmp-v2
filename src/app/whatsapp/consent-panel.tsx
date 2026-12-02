@@ -3,9 +3,9 @@
 import { useActionState, useMemo, useState } from "react";
 import { bulkOptInCustomers, toggleConsent, toggleUpdatesConsent, type WhatsAppActionState } from "@/app/whatsapp/actions";
 import { UpdatesOptInCard } from "@/app/whatsapp/updates-optin-card";
-import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
+import { ActionButton, PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
 import { SearchInput } from "@/components/admin/search-input";
-import { SummaryStatBar } from "@/components/admin/summary-stat-bar";
+import { cn } from "@/lib/utils";
 import type { ConsentCustomer, ConsentSummary } from "@/lib/notifications/consent";
 
 const initialState: WhatsAppActionState = { status: "idle" };
@@ -23,6 +23,11 @@ function formatDate(value: Date | null) {
   });
 }
 
+type Filter = "all" | "optedIn" | "notAsked" | "unreachable";
+
+// One row's columns: customer, WhatsApp consent, delivery updates, payment updates, action.
+const ROW_GRID = "md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,1.3fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_auto] md:items-center md:gap-4";
+
 export function ConsentPanel({
   canSend,
   summary,
@@ -36,59 +41,62 @@ export function ConsentPanel({
   const [updatesState, updatesAction] = useActionState(toggleUpdatesConsent, initialState);
   const [bulkState, bulkAction, bulkPending] = useActionState(bulkOptInCustomers, initialState);
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<Filter>("all");
   const [showBulk, setShowBulk] = useState(false);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return customers;
 
-    return customers.filter(
-      (customer) =>
+    return customers.filter((customer) => {
+      if (filter === "unreachable" && !customer.unreachableReason) return false;
+      if (filter === "optedIn" && (customer.unreachableReason || !customer.optedInAt)) return false;
+      if (filter === "notAsked" && (customer.unreachableReason || customer.optedInAt)) return false;
+      if (!needle) return true;
+
+      return (
         customer.code.toLowerCase().includes(needle) ||
         customer.name.toLowerCase().includes(needle) ||
-        (customer.mobile ?? "").includes(needle),
-    );
-  }, [customers, query]);
+        (customer.mobile ?? "").includes(needle)
+      );
+    });
+  }, [customers, query, filter]);
+
+  const tabs: Array<{ key: Filter; label: string; count: number }> = [
+    { key: "all", label: "All customers", count: summary.total },
+    { key: "optedIn", label: "Opted in", count: summary.optedIn },
+    { key: "notAsked", label: "Not asked yet", count: summary.eligibleNotOptedIn },
+    { key: "unreachable", label: "No usable number", count: summary.unreachable },
+  ];
+
+  const messages = [toggleState, bulkState, updatesState].filter(
+    (state) => state.status !== "idle" && state.message,
+  );
 
   return (
     <div className="space-y-4">
-      <SummaryStatBar
-        stats={[
-          { key: "optedIn", label: "Opted in", value: String(summary.optedIn), tone: "success" },
-          { key: "notOptedIn", label: "Not asked", value: String(summary.eligibleNotOptedIn) },
-          {
-            key: "unreachable",
-            label: "No usable number",
-            value: String(summary.unreachable),
-            tone: summary.unreachable > 0 ? "danger" : "default",
-          },
-          { key: "delivery", label: "Delivery updates", value: String(summary.deliveryUpdatesOptedIn), tone: "success" },
-          { key: "payment", label: "Payment updates", value: String(summary.paymentUpdatesOptedIn), tone: "success" },
-          { key: "total", label: "Active customers", value: String(summary.total) },
-        ]}
-      />
-
-      <div className="rounded-lg border border-surface-border bg-surface p-4">
-        <p className="text-sm text-text-secondary">
-          WhatsApp requires customers to have agreed before a business messages them, and India&apos;s
-          DPDP Act requires knowing <strong className="font-semibold text-text-primary">when</strong> they
-          agreed. Nothing is ever queued for a customer without a date recorded here.
+      <section className="rounded-lg border border-surface-border bg-surface p-4">
+        <h2 className="text-base font-semibold text-text-primary">Customer consent</h2>
+        <p className="mt-1 text-sm text-text-secondary">
+          A customer can only be messaged after they agree, and the date they agreed is recorded here. Nothing is
+          queued for a customer without that date.
+        </p>
+        <p className="mt-2 text-xs text-text-muted tabular-nums">
+          {summary.deliveryUpdatesOptedIn} allow delivery updates · {summary.paymentUpdatesOptedIn} allow payment updates
         </p>
 
         {summary.eligibleNotOptedIn > 0 && canSend ? (
-          <div className="mt-3">
+          <div className="mt-4 rounded-md border border-surface-border bg-surface-muted p-3">
             {showBulk ? (
-              <form action={bulkAction} className="space-y-3 rounded-md border border-surface-border p-3">
+              <form action={bulkAction} className="space-y-3">
                 <p className="text-sm text-text-primary">
-                  This records consent for{" "}
-                  <strong className="font-semibold">{summary.eligibleNotOptedIn} customers</strong> who
-                  have a usable number and were never asked. Anyone who previously opted out is left
-                  alone.
+                  This records consent for <strong className="font-semibold tabular-nums">{summary.eligibleNotOptedIn} customers</strong>{" "}
+                  who have a usable number and were never asked. Anyone who previously opted out is left alone.
                 </p>
                 <input
                   name="confirm"
                   placeholder="Type OPT IN ALL to confirm"
-                  className="w-full rounded-md border border-surface-border bg-surface px-3 py-2 text-sm text-text-primary"
+                  aria-label="Type OPT IN ALL to confirm"
+                  className="h-10 w-full rounded-md border border-surface-border-strong bg-surface px-3 text-sm text-text-primary outline-none transition placeholder:text-text-muted focus:border-accent sm:max-w-xs"
                   autoComplete="off"
                 />
                 <div className="flex gap-2">
@@ -101,103 +109,175 @@ export function ConsentPanel({
                 </div>
               </form>
             ) : (
-              <SecondaryButton type="button" onClick={() => setShowBulk(true)}>
-                Opt in {summary.eligibleNotOptedIn} existing customer(s)
-              </SecondaryButton>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-text-secondary">
+                  <span className="font-medium tabular-nums text-text-primary">{summary.eligibleNotOptedIn} customers</span>{" "}
+                  have a usable number and were never asked.
+                </p>
+                <SecondaryButton type="button" onClick={() => setShowBulk(true)}>
+                  Opt in all {summary.eligibleNotOptedIn}
+                </SecondaryButton>
+              </div>
             )}
           </div>
         ) : null}
 
-        {[toggleState, bulkState, updatesState].map((state, index) =>
-          state.status !== "idle" && state.message ? (
-            <p
-              key={index}
-              className={
-                state.status === "error" ? "mt-3 text-sm text-rose-700" : "mt-3 text-sm text-emerald-700"
-              }
-            >
-              {state.message}
-            </p>
-          ) : null,
-        )}
-      </div>
+        {messages.length > 0 ? (
+          <div role="status" className="mt-3 space-y-1">
+            {messages.map((state, index) => (
+              <p
+                key={index}
+                className={cn("text-sm", state.status === "error" ? "text-status-danger-text" : "text-status-success-text")}
+              >
+                {state.message}
+              </p>
+            ))}
+          </div>
+        ) : null}
+      </section>
 
-      <UpdatesOptInCard canSend={canSend} kind="delivery" />
-      <UpdatesOptInCard canSend={canSend} kind="payment" />
+      <details className="group rounded-lg border border-surface-border bg-surface">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3">
+          <span>
+            <span className="block text-sm font-medium text-text-primary">Delivery and payment updates</span>
+            <span className="block text-xs text-text-secondary">
+              Record consent for many customers at once, by route or vehicle
+            </span>
+          </span>
+          <span className="text-xs text-text-muted group-open:hidden">Show</span>
+          <span className="hidden text-xs text-text-muted group-open:inline">Hide</span>
+        </summary>
+        <div className="space-y-4 border-t border-surface-border p-4">
+          <UpdatesOptInCard canSend={canSend} kind="delivery" />
+          <UpdatesOptInCard canSend={canSend} kind="payment" />
+        </div>
+      </details>
 
-      <SearchInput
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        placeholder="Search by code, name, or number"
-      />
-
-      <div className="overflow-hidden rounded-lg border border-surface-border bg-surface">
-        <ul className="divide-y divide-surface-border">
-          {filtered.map((customer) => {
-            const optedInOn = formatDate(customer.optedInAt);
-            const deliveryOn = formatDate(customer.deliveryOptedInAt);
-            const paymentOn = formatDate(customer.paymentOptedInAt);
-
+      <section className="space-y-3">
+        <div role="tablist" aria-label="Filter customers by consent" className="flex flex-wrap gap-2">
+          {tabs.map((tab) => {
+            const active = filter === tab.key;
             return (
-              <li key={customer.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-text-primary">
-                    {customer.code} · {customer.name}
-                  </p>
-                  <p className="mt-0.5 text-xs text-text-secondary">
-                    {customer.unreachableReason ? (
-                      <span className="text-rose-700">{customer.unreachableReason}</span>
-                    ) : optedInOn ? (
-                      `Opted in ${optedInOn}`
-                    ) : (
-                      "Not asked yet"
-                    )}
-                    {customer.mobile ? ` · ${customer.mobile}` : ""}
-                  </p>
-                  {customer.optedInAt && !customer.unreachableReason ? (
-                    <p className="mt-0.5 text-xs text-text-muted">
-                      {deliveryOn ? `Delivery updates: opted in ${deliveryOn}` : "Delivery updates: not opted in"}
-                      {" · "}
-                      {paymentOn ? `Payment updates: opted in ${paymentOn}` : "Payment updates: not opted in"}
-                    </p>
-                  ) : null}
-                </div>
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(tab.key)}
+                className={cn(
+                  "inline-flex h-8 items-center gap-2 rounded-md border px-3 text-sm transition-colors",
+                  active
+                    ? "border-accent bg-accent-soft font-medium text-accent-soft-text"
+                    : "border-surface-border-strong bg-surface text-text-secondary hover:bg-surface-muted",
+                )}
+              >
+                {tab.label}
+                <span className="tabular-nums text-text-muted">{tab.count}</span>
+              </button>
+            );
+          })}
+        </div>
 
-                {canSend && !customer.unreachableReason ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {customer.optedInAt
-                      ? (["delivery", "payment"] as const).map((kind) => {
-                          const on = kind === "delivery" ? customer.deliveryOptedInAt : customer.paymentOptedInAt;
-                          return (
-                            <form key={kind} action={updatesAction}>
+        <SearchInput
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Search by code, name or mobile number"
+        />
+
+        <div className="overflow-hidden rounded-lg border border-surface-border bg-surface">
+          <div
+            className={cn(
+              "hidden border-b border-surface-border bg-surface-muted px-4 py-2 text-xs font-medium text-text-secondary",
+              ROW_GRID,
+              "md:grid",
+            )}
+          >
+            <span>Customer</span>
+            <span>WhatsApp consent</span>
+            <span>Delivery updates</span>
+            <span>Payment updates</span>
+            <span className="text-right">Consent</span>
+          </div>
+
+          <ul className="divide-y divide-surface-border">
+            {filtered.map((customer) => {
+              const optedInOn = formatDate(customer.optedInAt);
+              const reachable = !customer.unreachableReason;
+
+              return (
+                <li key={customer.id} className={cn("flex flex-col gap-2 px-4 py-3", ROW_GRID)}>
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-medium text-text-primary">{customer.name}</p>
+                    <p className="truncate text-xs tabular-nums text-text-secondary">
+                      {customer.code}
+                      {customer.mobile ? ` · ${customer.mobile}` : ""}
+                    </p>
+                  </div>
+
+                  <div className="text-sm">
+                    {customer.unreachableReason ? (
+                      <span className="text-status-danger-text">{customer.unreachableReason}</span>
+                    ) : optedInOn ? (
+                      <span className="text-status-success-text">Opted in · {optedInOn}</span>
+                    ) : (
+                      <span className="text-text-secondary">Not asked yet</span>
+                    )}
+                  </div>
+
+                  {(["delivery", "payment"] as const).map((kind) => {
+                    const on = kind === "delivery" ? customer.deliveryOptedInAt : customer.paymentOptedInAt;
+                    const onDate = formatDate(on);
+                    const canChange = canSend && reachable && Boolean(customer.optedInAt);
+
+                    return (
+                      <div key={kind} className="flex items-center justify-between gap-2 md:justify-start">
+                        <span className="text-xs text-text-secondary md:hidden">
+                          {kind === "delivery" ? "Delivery updates" : "Payment updates"}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className={cn("text-sm", onDate ? "text-status-success-text" : "text-text-muted")}>
+                            {onDate ? `On · ${onDate}` : reachable && customer.optedInAt ? "Off" : "–"}
+                          </span>
+                          {canChange ? (
+                            <form action={updatesAction}>
                               <input type="hidden" name="customerId" value={customer.id} />
                               <input type="hidden" name="kind" value={kind} />
                               <input type="hidden" name="optIn" value={on ? "false" : "true"} />
-                              <SecondaryButton type="submit">
-                                {on ? `Stop ${kind} updates` : `Allow ${kind} updates`}
-                              </SecondaryButton>
+                              <ActionButton type="submit" aria-label={`${on ? "Turn off" : "Turn on"} ${kind} updates for ${customer.name}`}>
+                                {on ? "Turn off" : "Turn on"}
+                              </ActionButton>
                             </form>
-                          );
-                        })
-                      : null}
-                    <form action={toggleAction}>
-                      <input type="hidden" name="customerId" value={customer.id} />
-                      <input type="hidden" name="optIn" value={customer.optedInAt ? "false" : "true"} />
-                      <SecondaryButton type="submit">
-                        {customer.optedInAt ? "Opt out" : "Opt in"}
-                      </SecondaryButton>
-                    </form>
-                  </div>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
 
-        {filtered.length === 0 ? (
-          <p className="px-4 py-6 text-center text-sm text-text-secondary">No customers match that search.</p>
-        ) : null}
-      </div>
+                  <div className="flex md:justify-end">
+                    {canSend && reachable ? (
+                      <form action={toggleAction}>
+                        <input type="hidden" name="customerId" value={customer.id} />
+                        <input type="hidden" name="optIn" value={customer.optedInAt ? "false" : "true"} />
+                        <ActionButton type="submit" aria-label={`${customer.optedInAt ? "Opt out" : "Opt in"} ${customer.name}`}>
+                          {customer.optedInAt ? "Opt out" : "Opt in"}
+                        </ActionButton>
+                      </form>
+                    ) : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+
+          {filtered.length === 0 ? (
+            <p className="px-4 py-6 text-center text-sm text-text-secondary">No customers match.</p>
+          ) : null}
+        </div>
+
+        <p className="text-xs text-text-muted tabular-nums">
+          Showing {filtered.length} of {customers.length}
+        </p>
+      </section>
     </div>
   );
 }
