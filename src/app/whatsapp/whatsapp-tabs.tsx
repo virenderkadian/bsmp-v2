@@ -2,19 +2,15 @@
 
 import { useState } from "react";
 import { ConsentPanel } from "@/app/whatsapp/consent-panel";
-import { NoticesPanel } from "@/app/whatsapp/notices-panel";
 import { OutboxPanel } from "@/app/whatsapp/outbox-panel";
-import { DeliveryUpdatesPanel } from "@/app/whatsapp/delivery-updates-panel";
-import { PaymentUpdatesPanel } from "@/app/whatsapp/payment-updates-panel";
-import { RemindersPanel } from "@/app/whatsapp/reminders-panel";
+import { SendPanel } from "@/app/whatsapp/send-panel";
 import { TemplatesPanel } from "@/app/whatsapp/templates-panel";
-import { SendBillsPanel } from "@/app/whatsapp/send-bills-panel";
 import { MasterTabs } from "@/components/admin/master-tabs";
 import type { ConsentCustomer, ConsentSummary } from "@/lib/notifications/consent";
 import type { NoticeProduct } from "@/lib/notifications/notices";
-import type { BatchProgress, FailedMessage, PendingMessage, SendableMonth } from "@/lib/notifications/outbox";
+import type { BatchProgress, FailedMessage, OutboxCounts, PendingMessage, SendableMonth } from "@/lib/notifications/outbox";
 
-type WhatsAppTab = "bills" | "reminders" | "deliveries" | "payments" | "notices" | "outbox" | "consent" | "templates";
+type WhatsAppTab = "send" | "outbox" | "consent" | "templates";
 
 export function WhatsAppTabs({
   canSend,
@@ -22,6 +18,7 @@ export function WhatsAppTabs({
   batches,
   failed,
   waiting,
+  counts,
   products,
   wording,
   consentSummary,
@@ -32,48 +29,38 @@ export function WhatsAppTabs({
   batches: BatchProgress[];
   failed: FailedMessage[];
   waiting: PendingMessage[];
+  counts: OutboxCounts;
   products: NoticeProduct[];
   // The wording each template is sent with right now, for the previews.
   wording: Record<string, { body: string; footer: string; buttonText: string | null }>;
   consentSummary: ConsentSummary;
   consentCustomers: ConsentCustomer[];
 }) {
-  const [activeTab, setActiveTab] = useState<WhatsAppTab>("bills");
-
-  // Rows still moving. Surfaced on the tab itself because a send spans one to
-  // two days — the question "is it still running?" gets asked far more often
-  // than the outbox screen gets opened.
-  const inFlight = batches.reduce((total, batch) => total + batch.pending + batch.sending, 0);
+  const [activeTab, setActiveTab] = useState<WhatsAppTab>("send");
 
   return (
     <>
       <MasterTabs
         activeValue={activeTab}
         tabs={[
-          { value: "bills", label: "Send bills" },
-          { value: "reminders", label: "Reminders" },
-          { value: "deliveries", label: "Deliveries" },
-          { value: "payments", label: "Payments" },
-          { value: "notices", label: "Notices" },
-          { value: "outbox", label: "Outbox", count: inFlight },
+          { value: "send", label: "Send" },
+          // Still waiting to leave: "is it still going?" is asked more often than the Outbox is opened.
+          { value: "outbox", label: "Outbox", count: counts.waiting },
           { value: "consent", label: "Consent", count: consentSummary.optedIn },
           { value: "templates", label: "Templates" },
         ]}
         onChange={setActiveTab}
       />
 
-      {activeTab === "bills" ? (
-        <SendBillsPanel canSend={canSend} months={months} consentSummary={consentSummary} wording={wording} />
-      ) : null}
-      {activeTab === "reminders" ? <RemindersPanel canSend={canSend} wording={wording} /> : null}
-      {activeTab === "deliveries" ? <DeliveryUpdatesPanel canSend={canSend} wording={wording} /> : null}
-      {activeTab === "payments" ? <PaymentUpdatesPanel canSend={canSend} wording={wording} /> : null}
-      {activeTab === "notices" ? <NoticesPanel canSend={canSend} products={products} wording={wording} /> : null}
+      {/* Kept mounted so that looking at another tab does not throw away a half-built send. */}
+      <div className={activeTab === "send" ? undefined : "hidden"}>
+        <SendPanel canSend={canSend} months={months} consentSummary={consentSummary} products={products} wording={wording} />
+      </div>
       {activeTab === "outbox" ? (
-        <OutboxPanel canSend={canSend} batches={batches} failed={failed} waiting={waiting} />
+        <OutboxPanel canSend={canSend} batches={batches} failed={failed} waiting={waiting} counts={counts} />
       ) : null}
-      {activeTab === "templates" ? <TemplatesPanel /> : null}
       {activeTab === "consent" ? <ConsentPanel canSend={canSend} customers={consentCustomers} /> : null}
+      {activeTab === "templates" ? <TemplatesPanel /> : null}
     </>
   );
 }

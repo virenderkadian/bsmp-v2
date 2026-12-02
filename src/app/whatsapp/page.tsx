@@ -8,7 +8,7 @@ import { getNoticeProducts } from "@/lib/notifications/notices";
 import { loadActiveTemplates } from "@/lib/notifications/template-wording";
 import { getSenderStatus } from "@/lib/notifications/zoepact-sender";
 import { SenderStatusNote } from "@/app/whatsapp/sender-status-note";
-import { getFailedMessages, getPendingMessages, getRecentBatches, getSendableMonths } from "@/lib/notifications/outbox";
+import { getFailedMessages, getOutboxCounts, getPendingMessages, getRecentBatches, getSendableMonths } from "@/lib/notifications/outbox";
 
 // Single home for everything sent to customers over WhatsApp — bills today,
 // rate changes and notices next. Centralised deliberately: the alternative was
@@ -38,7 +38,7 @@ export default async function WhatsAppPage() {
 
   const cityId = await getCurrentCityId();
 
-  const [months, batches, failed, waiting, products, active, consentSummary, consentCustomers, senderStatus] = await Promise.all([
+  const [months, batches, failed, waiting, products, active, consentSummary, consentCustomers, senderStatus, counts] = await Promise.all([
     getSendableMonths(cityId),
     getRecentBatches(cityId),
     getFailedMessages(cityId),
@@ -48,6 +48,7 @@ export default async function WhatsAppPage() {
     getConsentSummary(cityId),
     getConsentCustomers(cityId),
     getSenderStatus(),
+    getOutboxCounts(cityId),
   ]);
 
   return (
@@ -59,6 +60,7 @@ export default async function WhatsAppPage() {
       batches={batches}
       failed={failed}
       waiting={waiting}
+      counts={counts}
       products={products}
       wording={Object.fromEntries(Object.entries(active).map(([key, template]) => [key, { body: template.body, footer: template.footer, buttonText: template.buttonText }]))}
       consentSummary={consentSummary}

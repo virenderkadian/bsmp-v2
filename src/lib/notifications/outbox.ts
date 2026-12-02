@@ -312,6 +312,28 @@ export async function getRecentBatches(cityId: string, limit = 10): Promise<Batc
     .slice(0, limit);
 }
 
+export type OutboxCounts = { waiting: number; sentToday: number; failed: number };
+
+// The Outbox's headline figures, counted in the database across everything rather than
+// from the capped lists below. "Today" is the day in India.
+export async function getOutboxCounts(cityId: string, now = new Date()): Promise<OutboxCounts> {
+  const offset = 5.5 * 60 * 60 * 1000;
+  const today = new Date(`${new Date(now.getTime() + offset).toISOString().slice(0, 10)}T00:00:00.000Z`);
+  const startOfDay = new Date(today.getTime() - offset);
+  const ofCity = { customer: { cityId } };
+  const [waiting, sentToday, failed] = await withDbTimeout(
+    Promise.all([
+      prisma.notificationOutbox.count({ where: { ...ofCity, status: { in: ["PENDING", "SENDING"] } } }),
+      prisma.notificationOutbox.count({ where: { ...ofCity, status: "SENT", sentAt: { gte: startOfDay } } }),
+      prisma.notificationOutbox.count({ where: { ...ofCity, status: "FAILED" } }),
+    ]),
+    "Counting messages",
+    10_000,
+  );
+
+  return { waiting, sentToday, failed };
+}
+
 export type FailedMessage = {
   id: string;
   customerCode: string;

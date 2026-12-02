@@ -1,7 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { SecondaryButton } from "@/components/admin/buttons";
+import { FilterButton, FilterChip, FilterPanel } from "@/components/admin/filter-panel";
 import { FormInput } from "@/components/admin/form-input";
 import { SearchInput } from "@/components/admin/search-input";
 import { SelectInput } from "@/components/admin/select-input";
@@ -33,6 +34,8 @@ export function RecipientPicker({
   const [vehicleId, setVehicleId] = useState("");
   const [minAmount, setMinAmount] = useState("");
   const [maxAmount, setMaxAmount] = useState("");
+  const [panelOpen, setPanelOpen] = useState(false);
+  const closePanel = useCallback(() => setPanelOpen(false), []);
 
   const hasRoutes = rows.some((row) => row.routeId);
   const hasVehicles = rows.some((row) => row.vehicleId);
@@ -49,7 +52,6 @@ export function RecipientPicker({
   );
 
   const filtered = visible.length !== rows.length;
-  const filtersActive = Boolean(search.trim() || routeId || vehicleId || minAmount.trim() || maxAmount.trim());
 
   const toggle = (id: string) => {
     const next = new Set(selected);
@@ -71,22 +73,40 @@ export function RecipientPicker({
   // one route or one amount band.
   const onlyThese = () => onChange(new Set(visible.map((row) => row.id)));
 
-  const reset = () => {
-    setSearch("");
+  const clearFilters = () => {
     setRouteId("");
     setVehicleId("");
     setMinAmount("");
     setMaxAmount("");
   };
 
+  const chips = [
+    routeId ? { key: "route", label: `Route: ${rows.find((row) => row.routeId === routeId)?.routeLabel ?? ""}`, clear: () => setRouteId("") } : null,
+    vehicleId ? { key: "vehicle", label: `Vehicle: ${rows.find((row) => row.vehicleId === vehicleId)?.vehicleLabel ?? ""}`, clear: () => setVehicleId("") } : null,
+    minAmount.trim() ? { key: "min", label: `From ₹${minAmount}`, clear: () => setMinAmount("") } : null,
+    maxAmount.trim() ? { key: "max", label: `Up to ₹${maxAmount}`, clear: () => setMaxAmount("") } : null,
+  ].filter((chip) => chip !== null);
+
   const selectedVisible = visible.filter((row) => selected.has(row.id)).length;
 
   return (
     <div className="space-y-3">
-      <SearchInput value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by code or name" />
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <SearchInput value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by code or name" />
+        </div>
+        {hasRoutes || hasVehicles || hasAmounts ? <FilterButton activeCount={chips.length} onClick={() => setPanelOpen(true)} /> : null}
+      </div>
 
-      {hasRoutes || hasVehicles || hasAmounts ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {chips.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {chips.map((chip) => (
+            <FilterChip key={chip.key} label={chip.label} onClear={chip.clear} />
+          ))}
+        </div>
+      ) : null}
+
+      <FilterPanel open={panelOpen} onClose={closePanel} onClear={clearFilters} activeCount={chips.length}>
           {hasRoutes ? (
             <SelectInput
               label="Route"
@@ -127,8 +147,7 @@ export function RecipientPicker({
               />
             </>
           ) : null}
-        </div>
-      ) : null}
+      </FilterPanel>
 
       <div className="flex flex-wrap items-center gap-2">
         <SecondaryButton type="button" onClick={() => setVisible(true)} disabled={disabled || visible.length === 0}>
@@ -140,11 +159,6 @@ export function RecipientPicker({
         {filtered ? (
           <SecondaryButton type="button" onClick={onlyThese} disabled={disabled || visible.length === 0}>
             Only these {visible.length}
-          </SecondaryButton>
-        ) : null}
-        {filtersActive ? (
-          <SecondaryButton type="button" onClick={reset}>
-            Reset filters
           </SecondaryButton>
         ) : null}
       </div>

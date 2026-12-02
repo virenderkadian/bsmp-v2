@@ -1,12 +1,12 @@
 "use client";
 
+import { QueueBar, SendColumns, SendFeedback, SkippedSection, StepCard, plural } from "@/app/whatsapp/send-layout";
+import { SecondaryButton } from "@/components/admin/buttons";
 import { useState, useTransition } from "react";
 import { previewBillsAction, queueBillsAction, type PickerState } from "@/app/whatsapp/actions";
 import { RecipientPicker } from "@/app/whatsapp/recipient-picker";
-import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
 import { EmptyState } from "@/components/admin/empty-state";
 import { SelectInput } from "@/components/admin/select-input";
-import { SummaryStatBar } from "@/components/admin/summary-stat-bar";
 import type { ConsentSummary } from "@/lib/notifications/consent";
 import type { SendableMonth } from "@/lib/notifications/outbox";
 import { ZOEPACT_TEMPLATES } from "@/lib/notifications/zoepact-templates";
@@ -71,107 +71,45 @@ export function SendBillsPanel({
   const skipped = state.status === "ready" || state.status === "queued" ? state.skipped : [];
 
   return (
-    <div className="space-y-4">
-      <SummaryStatBar
-        stats={[
-          { key: "optedIn", label: "Can message", value: String(consentSummary.optedIn), tone: "success" },
-          { key: "noConsent", label: "No consent", value: String(consentSummary.eligibleNotOptedIn) },
-          {
-            key: "unreachable",
-            label: "No usable number",
-            value: String(consentSummary.unreachable),
-            tone: consentSummary.unreachable > 0 ? "danger" : "default",
-          },
-        ]}
-      />
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="space-y-4 rounded-lg border border-surface-border bg-surface p-4">
-          <div>
-            <h2 className="text-sm font-semibold text-text-primary">Queue this month&apos;s bills</h2>
-            <p className="mt-1 text-sm text-text-secondary">
-              Check who is eligible, untick anyone who shouldn&apos;t get a message, then queue the rest. Messages are sent
-              through WhatsApp in small batches between 9am and 8pm. Each has a View bill button that opens the
-              customer&apos;s bill.
-            </p>
+    <SendColumns preview={previewOf(wording)} previewNote="Example figures. Real messages use each customer’s own name and amount. View bill opens the full bill">
+      <StepCard step={2} title="Choose the month" hint="Only generated and locked bills are sent. Drafts never are">
+        <p className="text-xs tabular-nums text-text-secondary">
+          {consentSummary.optedIn} can be messaged · {consentSummary.eligibleNotOptedIn} not agreed · {consentSummary.unreachable} without a usable number
+        </p>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-0 flex-1 sm:max-w-xs">
+            <SelectInput
+              label="Billing month"
+              name="billingMonth"
+              value={selectedMonth}
+              onChange={(event) => changeMonth(event.target.value)}
+              options={months.map((entry) => ({ value: entry.value, label: `${entry.label} — ${plural(entry.billCount, "bill")}` }))}
+              className="w-full"
+            />
           </div>
-
-          <SelectInput
-            label="Billing month"
-            name="billingMonth"
-            value={selectedMonth}
-            onChange={(event) => changeMonth(event.target.value)}
-            options={months.map((entry) => ({
-              value: entry.value,
-              label: `${entry.label} — ${entry.billCount} bill${entry.billCount === 1 ? "" : "s"}`,
-            }))}
-          />
-
-          {consentSummary.optedIn === 0 ? (
-            <p className="text-sm text-status-warning-text">
-              No customer has WhatsApp consent recorded yet. Open the Consent tab first — nothing will
-              queue until at least one customer has opted in.
-            </p>
-          ) : null}
-
-          <div className="flex flex-wrap gap-2">
-            <SecondaryButton type="button" onClick={check} disabled={!canSend || pending || consentSummary.optedIn === 0}>
-              {pending ? "Working…" : ready ? "Check again" : "Check who is eligible"}
-            </SecondaryButton>
-            {ready && ready.rows.length > 0 ? (
-              <PrimaryButton type="button" onClick={queue} disabled={!canSend || pending || selected.size === 0}>
-                Queue {selected.size} bill message{selected.size === 1 ? "" : "s"}
-              </PrimaryButton>
-            ) : null}
-          </div>
-
-          {!canSend ? <p className="text-sm text-text-secondary">Only an admin can queue customer messages.</p> : null}
-          {state.status === "error" ? <p className="text-sm text-status-danger-text">{state.message}</p> : null}
-          {state.status === "queued" ? <p className="text-sm text-status-success-text">{state.message}</p> : null}
-          {ready ? <p className="text-sm text-text-primary">{ready.message}</p> : null}
+          <SecondaryButton type="button" onClick={check} disabled={!canSend || pending || consentSummary.optedIn === 0}>
+            {pending ? "Working…" : ready ? "Check again" : "Check who is eligible"}
+          </SecondaryButton>
         </div>
-
-        <div className="rounded-lg border border-surface-border bg-surface p-4">
-          <h2 className="text-sm font-semibold text-text-primary">What the customer receives</h2>
-          <div className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded-md bg-surface-muted p-3 text-sm leading-relaxed text-text-primary">
-            {previewOf(wording)}
-          </div>
-          <p className="mt-2 text-xs text-text-secondary">
-            Example figures. Real messages use each customer&apos;s own name and amount. The View bill page
-            shows the full bill, and a Pay with UPI button when a UPI ID is set and something is owed.
+        {consentSummary.optedIn === 0 ? (
+          <p className="text-sm text-status-warning-text">
+            No customer has WhatsApp consent recorded yet. Open the Consent tab first: nothing will queue until someone has opted in.
           </p>
-        </div>
-      </div>
+        ) : null}
+        <SendFeedback canSend={canSend} state={state.status === "idle" ? { status: "idle" } : state} />
+      </StepCard>
 
       {ready && ready.rows.length > 0 ? (
-        <div className="rounded-lg border border-surface-border bg-surface p-4">
-          <h3 className="mb-3 text-sm font-semibold text-text-primary">Who gets a bill message</h3>
-          <RecipientPicker
-            rows={ready.rows}
-            selected={selected}
-            onChange={setSelected}
-            disabled={pending || !canSend}
-            detailHeading="Amount due"
-          />
-        </div>
+        <StepCard step={3} title="Who gets it">
+          <RecipientPicker rows={ready.rows} selected={selected} onChange={setSelected} disabled={pending || !canSend} detailHeading="Amount due" />
+        </StepCard>
       ) : null}
 
-      {skipped.length > 0 ? (
-        <div className="rounded-lg border border-surface-border bg-surface p-4">
-          <h2 className="text-sm font-semibold text-text-primary">Skipped ({skipped.length})</h2>
-          <p className="mt-1 text-sm text-text-secondary">These customers were not queued. Nothing was sent to them.</p>
-          <ul className="mt-3 max-h-64 divide-y divide-surface-border overflow-auto text-sm">
-            {skipped.map((entry) => (
-              <li key={entry.customerCode} className="flex items-baseline justify-between gap-4 py-2">
-                <span className="text-text-primary">
-                  {entry.customerCode} · {entry.customerName}
-                </span>
-                <span className="shrink-0 text-text-secondary">{entry.reason}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+      <SkippedSection skipped={skipped} />
+
+      {ready && ready.rows.length > 0 ? (
+        <QueueBar summary={`${selected.size} selected`} label={`Queue ${plural(selected.size, "bill message")}`} disabled={!canSend || pending || selected.size === 0} onQueue={queue} />
       ) : null}
-    </div>
+    </SendColumns>
   );
 }

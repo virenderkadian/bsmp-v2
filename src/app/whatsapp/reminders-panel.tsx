@@ -1,9 +1,10 @@
 "use client";
 
+import { QueueBar, SendColumns, SendFeedback, SkippedSection, StepCard, plural } from "@/app/whatsapp/send-layout";
+import { SecondaryButton } from "@/components/admin/buttons";
 import { useState, useTransition } from "react";
 import { previewRemindersAction, queueRemindersAction, type PickerState } from "@/app/whatsapp/actions";
 import { RecipientPicker } from "@/app/whatsapp/recipient-picker";
-import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
 import { ZOEPACT_TEMPLATES, monthNames } from "@/lib/notifications/zoepact-templates";
 
 const money = (value: string) =>
@@ -42,73 +43,31 @@ export function RemindersPanel({ canSend, wording }: { canSend: boolean; wording
   const ready = state.status === "ready" ? state : null;
   const skipped = state.status === "ready" || state.status === "queued" ? state.skipped : [];
 
+  const template = wording.payment_reminder_hi_en_v1?.body ?? ZOEPACT_TEMPLATES.payment_reminder_hi_en_v1.body;
+  const lastMonth = new Date().getMonth() === 0 ? 12 : new Date().getMonth();
+
   return (
-    <div className="space-y-4">
-      <div className="rounded-lg border border-surface-border bg-surface p-4">
-        <h2 className="text-sm font-semibold text-text-primary">Payment reminders</h2>
-        <p className="mt-1 text-sm text-text-secondary">
-          Reminds customers who still owe on their latest bill, with the true outstanding amount. Only customers with
-          WhatsApp consent and a valid mobile number are eligible, and amounts under ₹10 are skipped. Untick anyone who
-          shouldn&apos;t get one. Messages go out between 9am and 8pm, in small batches.
-        </p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <SecondaryButton type="button" onClick={check} disabled={pending || !canSend}>
-            {pending ? "Working…" : ready ? "Check again" : "Check who is eligible"}
-          </SecondaryButton>
-          {ready && ready.rows.length > 0 ? (
-            <PrimaryButton type="button" onClick={queue} disabled={pending || !canSend || selected.size === 0}>
-              Queue {selected.size} reminder{selected.size === 1 ? "" : "s"}
-            </PrimaryButton>
-          ) : null}
-        </div>
-        {!canSend ? <p className="mt-2 text-sm text-text-secondary">Only an admin can queue customer messages.</p> : null}
-        {state.status === "error" ? <p className="mt-2 text-sm text-status-danger-text">{state.message}</p> : null}
-        {state.status === "queued" ? <p className="mt-2 text-sm text-status-success-text">{state.message}</p> : null}
-        {ready ? (
-          <p className="mt-2 text-sm text-text-primary">
-            {ready.message} {ready.rows.length > 0 && ready.totalOutstanding ? `Total outstanding: ${money(ready.totalOutstanding)}.` : ""}
-          </p>
+    <SendColumns preview={preview(template, lastMonth, "2,040.00")} previewNote="Example figures. Each reminder uses that customer’s own month and amount">
+      <StepCard step={2} title="Who gets it" hint="Customers who still owe on their latest bill. Amounts under ₹10 are skipped. Nobody can be reminded twice in a day">
+        <SecondaryButton type="button" onClick={check} disabled={pending || !canSend}>
+          {pending ? "Working…" : ready ? "Check again" : "Check who is eligible"}
+        </SecondaryButton>
+        <SendFeedback canSend={canSend} state={state.status === "idle" ? { status: "idle" } : state} />
+        {ready && ready.rows.length > 0 ? (
+          <RecipientPicker rows={ready.rows} selected={selected} onChange={setSelected} disabled={pending || !canSend} detailHeading="Amount outstanding" />
         ) : null}
-      </div>
+      </StepCard>
+
+      <SkippedSection skipped={skipped} />
 
       {ready && ready.rows.length > 0 ? (
-        <div className="grid gap-4 lg:grid-cols-[3fr_2fr]">
-          <div className="rounded-lg border border-surface-border bg-surface p-4">
-            <h3 className="mb-3 text-sm font-semibold text-text-primary">Who gets a reminder</h3>
-            <RecipientPicker
-              rows={ready.rows}
-              selected={selected}
-              onChange={setSelected}
-              disabled={pending || !canSend}
-              detailHeading="Amount outstanding"
-            />
-          </div>
-          <div className="rounded-lg border border-surface-border bg-surface p-4">
-            <h3 className="text-sm font-semibold text-text-primary">What the customer receives</h3>
-            <div className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-surface-muted p-3 text-sm leading-relaxed text-text-primary">
-              {preview(wording.payment_reminder_hi_en_v1?.body ?? ZOEPACT_TEMPLATES.payment_reminder_hi_en_v1.body, new Date().getMonth() === 0 ? 12 : new Date().getMonth(), "2,040.00")}
-            </div>
-            <p className="mt-2 text-xs text-text-secondary">
-              Example figures. Each reminder uses that customer&apos;s own month and amount.
-            </p>
-          </div>
-        </div>
+        <QueueBar
+          summary={`${selected.size} selected${ready.totalOutstanding ? ` · ${money(ready.totalOutstanding)} outstanding across all eligible` : ""}`}
+          label={`Queue ${plural(selected.size, "reminder")}`}
+          disabled={!canSend || pending || selected.size === 0}
+          onQueue={queue}
+        />
       ) : null}
-
-      {skipped.length > 0 ? (
-        <div className="rounded-lg border border-surface-border bg-surface p-4">
-          <h3 className="text-sm font-semibold text-text-primary">Skipped ({skipped.length})</h3>
-          <p className="mt-1 text-sm text-text-secondary">These customers owe money but can&apos;t get a reminder, and why.</p>
-          <ul className="mt-2 max-h-64 divide-y divide-surface-border overflow-auto text-sm">
-            {skipped.map((entry) => (
-              <li key={entry.customerCode} className="flex items-baseline justify-between gap-4 py-1.5">
-                <span className="text-text-primary">{entry.customerCode} · {entry.customerName}</span>
-                <span className="shrink-0 text-text-secondary">{entry.reason}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-    </div>
+    </SendColumns>
   );
 }

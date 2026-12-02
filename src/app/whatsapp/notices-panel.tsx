@@ -1,9 +1,10 @@
 "use client";
 
+import { QueueBar, SendColumns, SendFeedback, StepCard, plural } from "@/app/whatsapp/send-layout";
+import { SecondaryButton } from "@/components/admin/buttons";
 import { useMemo, useState, useTransition } from "react";
 import { previewNoticeAudienceAction, queueNoticeAction, type PickerState } from "@/app/whatsapp/actions";
 import { RecipientPicker } from "@/app/whatsapp/recipient-picker";
-import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
 import { FormInput } from "@/components/admin/form-input";
 import { SelectInput } from "@/components/admin/select-input";
 import type { NoticeProduct } from "@/lib/notifications/notices";
@@ -34,8 +35,7 @@ function fill(body: string, values: string[]): string {
 // the blanks is fixed and the office fills the blanks. The rate change takes any number
 // of products: they are joined into one line, because a WhatsApp template value can't
 // contain a line break.
-export function NoticesPanel({ canSend, products, wording }: { canSend: boolean; products: NoticeProduct[]; wording: Record<string, { body: string; footer: string }> }) {
-  const [kind, setKind] = useState<NoticeKind>("rate_change_notice_v1");
+export function NoticesPanel({ kind, canSend, products, wording }: { kind: NoticeKind; canSend: boolean; products: NoticeProduct[]; wording: Record<string, { body: string; footer: string }> }) {
 
   // Rate change
   const [effectiveFrom, setEffectiveFrom] = useState("");
@@ -94,13 +94,6 @@ export function NoticesPanel({ canSend, products, wording }: { canSend: boolean;
   const addRow = () => setRows((current) => [...current, blankRow(Math.max(0, ...current.map((row) => row.key)) + 1)]);
   const removeRow = (key: number) => setRows((current) => (current.length > 1 ? current.filter((row) => row.key !== key) : current));
 
-  const changeKind = (next: NoticeKind) => {
-    setKind(next);
-    // A list chosen for one notice must not be queued under another.
-    setState({ status: "idle" });
-    setSelected(new Set());
-  };
-
   const chooseWho = () =>
     startTransition(async () => {
       const next = await previewNoticeAudienceAction();
@@ -118,27 +111,11 @@ export function NoticesPanel({ canSend, products, wording }: { canSend: boolean;
   const ready = state.status === "ready" ? state : null;
 
   return (
-    <div className="space-y-4">
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="space-y-4 rounded-lg border border-surface-border bg-surface p-4">
-          <div>
-            <h2 className="text-sm font-semibold text-text-primary">Send a notice</h2>
-            <p className="mt-1 text-sm text-text-secondary">
-              Fill in the blanks, choose who gets it, then queue. The matching template must show Approved on the Templates tab
-              before anything can be sent. Messages go out between 9am and 8pm.
-            </p>
-          </div>
-
-          <SelectInput
-            label="Notice type"
-            value={kind}
-            onChange={(event) => changeKind(event.target.value as NoticeKind)}
-            options={[
-              { value: "rate_change_notice_v1", label: ZOEPACT_TEMPLATES.rate_change_notice_v1.label },
-              { value: "delivery_notice_v1", label: ZOEPACT_TEMPLATES.delivery_notice_v1.label },
-            ]}
-          />
-
+    <SendColumns
+      preview={`${fill(wording[kind]?.body ?? template.body, values)}\n\n${wording[kind]?.footer ?? template.footer}`}
+      previewNote={`Category: ${template.category}. Meta decides the final category when it reviews the template`}
+    >
+      <StepCard step={2} title={kind === "rate_change_notice_v1" ? "Fill in the new rates" : "Write the notice"} hint="The template must show Approved on the Templates tab before anything can be sent">
           {kind === "rate_change_notice_v1" ? (
             <div className="space-y-4">
               <FormInput label="New rates apply from" type="date" value={effectiveFrom} onChange={(event) => setEffectiveFrom(event.target.value)} />
@@ -197,7 +174,7 @@ export function NoticesPanel({ canSend, products, wording }: { canSend: boolean;
                 Add another product
               </SecondaryButton>
               <p className="text-xs text-text-secondary">
-                Each language\u2019s products go out on one line ({ratesLength} of {MAX_NOTICE_TEXT} characters used).
+                Each language’s products go out on one line ({ratesLength} of {MAX_NOTICE_TEXT} characters used).
               </p>
             </div>
           ) : (
@@ -210,44 +187,23 @@ export function NoticesPanel({ canSend, products, wording }: { canSend: boolean;
           )}
 
           {problem ? (
-            <p className="text-sm text-text-muted">
+            <p className="text-sm text-text-secondary">
               {missing.length > 0 ? `To continue, add ${missing.join(", ")}` : `Check the text: each part must be one line, under ${MAX_NOTICE_TEXT} characters`}
             </p>
           ) : null}
+      </StepCard>
 
-          <div className="flex flex-wrap gap-2">
-            <SecondaryButton type="button" onClick={chooseWho} disabled={!canSend || pending || problem !== null}>
-              {pending ? "Working…" : ready ? "Reload the list" : "Choose who gets it"}
-            </SecondaryButton>
-            {ready && ready.rows.length > 0 ? (
-              <PrimaryButton type="button" onClick={queue} disabled={!canSend || pending || problem !== null || selected.size === 0}>
-                Queue {selected.size} notice{selected.size === 1 ? "" : "s"}
-              </PrimaryButton>
-            ) : null}
-          </div>
-          {!canSend ? <p className="text-sm text-text-secondary">Only an admin can queue customer messages.</p> : null}
-          {state.status === "error" ? <p className="text-sm text-status-danger-text">{state.message}</p> : null}
-          {state.status === "queued" ? <p className="text-sm text-status-success-text">{state.message}</p> : null}
-          {ready ? <p className="text-sm text-text-primary">{ready.message}</p> : null}
-        </div>
-
-        <div className="rounded-lg border border-surface-border bg-surface p-4">
-          <h2 className="text-sm font-semibold text-text-primary">What the customer receives</h2>
-          <div className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap rounded-md bg-surface-muted p-3 text-sm leading-relaxed text-text-primary">
-            {fill(wording[kind]?.body ?? template.body, values)}
-            {"\n\n"}
-            {wording[kind]?.footer ?? template.footer}
-          </div>
-          <p className="mt-2 text-xs text-text-secondary">Category: {template.category}. Meta decides the final category when it reviews the template.</p>
-        </div>
-      </div>
+      <StepCard step={3} title="Who gets it">
+        <SecondaryButton type="button" onClick={chooseWho} disabled={!canSend || pending || problem !== null}>
+          {pending ? "Working…" : ready ? "Reload the list" : "Choose who gets it"}
+        </SecondaryButton>
+        <SendFeedback canSend={canSend} state={state.status === "idle" ? { status: "idle" } : state} />
+        {ready && ready.rows.length > 0 ? <RecipientPicker rows={ready.rows} selected={selected} onChange={setSelected} disabled={pending || !canSend} /> : null}
+      </StepCard>
 
       {ready && ready.rows.length > 0 ? (
-        <div className="rounded-lg border border-surface-border bg-surface p-4">
-          <h3 className="mb-3 text-sm font-semibold text-text-primary">Who gets this notice</h3>
-          <RecipientPicker rows={ready.rows} selected={selected} onChange={setSelected} disabled={pending || !canSend} />
-        </div>
+        <QueueBar summary={`${selected.size} selected`} label={`Queue ${plural(selected.size, "notice")}`} disabled={!canSend || pending || problem !== null || selected.size === 0} onQueue={queue} />
       ) : null}
-    </div>
+    </SendColumns>
   );
 }

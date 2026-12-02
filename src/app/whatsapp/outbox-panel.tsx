@@ -2,10 +2,11 @@
 
 import { useActionState, useState, useTransition } from "react";
 import { cancelBatch, removeFromQueueAction, retryFailedMessages, type WhatsAppActionState } from "@/app/whatsapp/actions";
+import { groupFailures } from "@/app/whatsapp/outbox-view";
 import { RecipientPicker } from "@/app/whatsapp/recipient-picker";
 import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
 import { EmptyState } from "@/components/admin/empty-state";
-import type { BatchProgress, FailedMessage, PendingMessage } from "@/lib/notifications/outbox";
+import type { BatchProgress, FailedMessage, OutboxCounts, PendingMessage } from "@/lib/notifications/outbox";
 import { cn } from "@/lib/utils";
 
 const initialState: WhatsAppActionState = { status: "idle" };
@@ -107,27 +108,96 @@ function WaitingQueue({ canSend, waiting }: { canSend: boolean; waiting: Pending
   );
 }
 
+function Tile({ value, label, tone }: { value: number; label: string; tone: string }) {
+  return (
+    <div className="rounded-lg border border-surface-border bg-surface p-3 md:p-4">
+      <p className={cn("text-2xl font-semibold tabular-nums", tone)}>{value}</p>
+      <p className="text-xs text-text-secondary">{label}</p>
+    </div>
+  );
+}
+
+// Failures grouped by what went wrong, so one cause is read once rather than line by line.
+function Failures({ failed, total, children }: { failed: FailedMessage[]; total: number; children: React.ReactNode }) {
+  const [openReason, setOpenReason] = useState("");
+
+  return (
+    <section className="overflow-hidden rounded-lg border border-surface-border bg-surface">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div>
+          <h2 className="text-sm font-semibold text-text-primary">Failed, grouped by reason</h2>
+          <p className="text-xs text-text-secondary">
+            {total > failed.length ? `Latest ${failed.length} of ${total}. ` : ""}Fix the cause, usually the customer&apos;s number, before retrying
+          </p>
+        </div>
+        {children}
+      </div>
+      <ul className="max-h-[50vh] divide-y divide-surface-border overflow-y-auto border-t border-surface-border">
+        {groupFailures(failed).map((group) => {
+          const open = openReason === group.reason;
+          return (
+            <li key={group.reason}>
+              <div className="flex flex-wrap items-center gap-3 px-4 py-3">
+                <span className="w-10 text-xl font-semibold tabular-nums text-status-danger-text">{group.messages.length}</span>
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-sm font-medium text-text-primary">{group.reason}</p>
+                  {group.unconfirmed ? (
+                    <p className="text-xs text-status-warning-text">The reply was lost, so these may have been sent. Check before retrying</p>
+                  ) : null}
+                </div>
+                <SecondaryButton type="button" aria-expanded={open} onClick={() => setOpenReason(open ? "" : group.reason)}>
+                  {open ? "Hide" : "See customers"}
+                </SecondaryButton>
+              </div>
+              {open ? (
+                <ul className="divide-y divide-surface-border border-t border-surface-border bg-surface-muted text-sm">
+                  {group.messages.map((message) => (
+                    <li key={message.id} className="flex flex-wrap items-baseline justify-between gap-x-4 px-4 py-2">
+                      <span className="text-text-primary">
+                        {message.customerCode} · {message.customerName}
+                      </span>
+                      <span className="text-xs tabular-nums text-text-secondary">
+                        {message.recipient} · {message.attempts} attempt{message.attempts === 1 ? "" : "s"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 export function OutboxPanel({
   canSend,
   batches,
   failed,
   waiting,
+  counts,
 }: {
   canSend: boolean;
   batches: BatchProgress[];
   failed: FailedMessage[];
   waiting: PendingMessage[];
+  counts: OutboxCounts;
 }) {
   const [retryState, retryAction, retrying] = useActionState(retryFailedMessages, initialState);
   const [cancelState, cancelAction, cancelling] = useActionState(cancelBatch, initialState);
 
-  if (batches.length === 0) {
-    return <EmptyState message="Nothing has been queued yet. Use the Send bills or Reminders tab to start." />;
+  if (batches.length === 0 && waiting.length === 0 && failed.length === 0) {
+    return <EmptyState message="Nothing has been queued yet. Use the Send tab to start." />;
   }
 
   return (
     <div className="space-y-4">
-      <WaitingQueue canSend={canSend} waiting={waiting} />
+      <div className="grid grid-cols-3 gap-2 md:gap-4">
+        <Tile value={counts.waiting} label="Waiting to go out" tone="text-text-primary" />
+        <Tile value={counts.sentToday} label="Sent today" tone="text-status-success-text" />
+        <Tile value={counts.failed} label="Failed" tone={counts.failed > 0 ? "text-status-danger-text" : "text-text-primary"} />
+      </div>
 
       {[retryState, cancelState].map((state, index) =>
         state.status !== "idle" && state.message ? (
@@ -140,6 +210,21 @@ export function OutboxPanel({
         ) : null,
       )}
 
+      {failed.length > 0 ? (
+        <Failures failed={failed} total={counts.failed}>
+          {canSend ? (
+            <form action={retryAction}>
+              <SecondaryButton type="submit" disabled={retrying}>
+                {retrying ? "Requeueing…" : "Retry all"}
+              </SecondaryButton>
+            </form>
+          ) : null}
+        </Failures>
+      ) : null}
+
+      <WaitingQueue canSend={canSend} waiting={waiting} />
+
+      <h2 className="text-sm font-semibold text-text-primary">Recent sends</h2>
       <div className="space-y-3">
         {batches.map((batch) => {
           const active = batch.pending + batch.sending > 0;
@@ -186,41 +271,6 @@ export function OutboxPanel({
         })}
       </div>
 
-      {failed.length > 0 ? (
-        <div className="rounded-lg border border-surface-border bg-surface p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-semibold text-text-primary">Failed ({failed.length})</h2>
-              <p className="mt-0.5 text-sm text-text-secondary">
-                These were not delivered. Fix the underlying problem — usually the customer&apos;s number
-                — before retrying.
-              </p>
-            </div>
-
-            {canSend ? (
-              <form action={retryAction}>
-                <SecondaryButton type="submit" disabled={retrying}>
-                  {retrying ? "Requeueing…" : "Retry all"}
-                </SecondaryButton>
-              </form>
-            ) : null}
-          </div>
-
-          <ul className="mt-3 divide-y divide-surface-border text-sm">
-            {failed.map((message) => (
-              <li key={message.id} className="flex flex-wrap items-baseline justify-between gap-2 py-2">
-                <span className="text-text-primary">
-                  {message.customerCode} · {message.customerName}
-                </span>
-                <span className="text-xs text-text-secondary">
-                  {message.recipient} · {message.attempts} attempt{message.attempts === 1 ? "" : "s"} ·{" "}
-                  {message.lastError ?? "Unknown error"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
     </div>
   );
 }
