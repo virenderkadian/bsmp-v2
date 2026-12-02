@@ -71,9 +71,30 @@ test.describe("Dashboard", () => {
 
     await page.getByRole("link", { name: "Compare vehicles" }).click();
     await expect(page).toHaveURL(/view=trends&date=2027-01-05/, { timeout: 60_000 });
-    await expect(page.getByRole("heading", { name: "Analytics range" })).toBeVisible();
-    await page.getByRole("button", { name: "Apply" }).click();
-    await expect(page).toHaveURL(/view=trends/, { timeout: 60_000 });
+    await expect(page.getByRole("heading", { name: /^Total sale,/ })).toBeVisible();
+  });
+
+  test("Trends keeps the period, product and tab in the address, and a day bar opens that day", async ({ page }) => {
+    await page.goto("/?view=trends&date=2026-10-28");
+    await page.getByRole("button", { name: "7 days" }).click();
+    await expect(page).toHaveURL(/period=7/, { timeout: 60_000 });
+    await expect(page.getByRole("heading", { name: /22 Oct to 28 Oct/ })).toBeVisible();
+
+    await page.getByRole("button", { name: "Products", exact: true }).click();
+    await expect(page).toHaveURL(/tab=products/);
+    const product = page.getByRole("combobox", { name: "Product" });
+    await product.selectOption({ index: 1 });
+    await expect(page).toHaveURL(/product=[0-9a-f-]{36}/);
+    await expect(page.getByRole("heading", { name: /^Sale of / })).toBeVisible();
+
+    await page.getByRole("button", { name: "Vehicles", exact: true }).click();
+    const row = page.locator("li > button[aria-expanded]").first();
+    await row.click();
+    await page.getByRole("button", { name: "See its routes" }).click();
+    await expect(page.getByRole("button", { name: "Hide its routes" })).toBeVisible();
+
+    await page.getByRole("link", { name: /^28 Oct: delivered/ }).click();
+    await expect(page).toHaveURL(/\/\?date=2026-10-28$/, { timeout: 60_000 });
   });
 });
 
@@ -104,3 +125,28 @@ test("Send reminders opens WhatsApp on the payment reminder", async ({ page }) =
   test.skip(!(await card.isVisible({ timeout: 30_000 }).catch(() => false)), "Notifications are switched off");
   await expect(card).toHaveAttribute("aria-pressed", "true");
 });
+
+for (const [label, viewport] of [
+  ["desktop", { width: 1280, height: 900 }],
+  ["phone", { width: 390, height: 844 }],
+] as const) {
+  test(`trends fit a ${label} screen`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.goto("/?view=trends&date=2026-10-28");
+    await expect(page.getByRole("heading", { name: /^Total sale,/ })).toBeVisible({ timeout: 60_000 });
+    const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    for (const tab of ["Vehicles", "Products", "Cash"]) {
+      await page.getByRole("button", { name: tab, exact: true }).click();
+      const row = page.locator("li > button[aria-expanded]").first();
+      if (tab !== "Cash" && (await row.count())) await row.click();
+      expect(await overflow()).toBeLessThanOrEqual(0);
+      if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/trends-${tab}-${label}.png`, fullPage: true });
+    }
+    const days = page.getByRole("button", { name: "See which days" });
+    if (await days.count()) {
+      await days.click();
+      expect(await overflow()).toBeLessThanOrEqual(0);
+      if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/trends-days-${label}.png`, fullPage: true });
+    }
+  });
+}

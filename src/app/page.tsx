@@ -6,31 +6,23 @@ import { formatMoney } from "@/app/format-money";
 import { LoadingBarProvider } from "@/components/admin/loading-bar";
 import { getCurrentUser } from "@/lib/current-user";
 import { getDashboardPayload } from "@/lib/dashboard";
-import { getAnalyticsPayload } from "@/lib/dashboard-analytics";
 import { resolveDashboardDate, todayInIndia } from "@/lib/dashboard-date";
 import { isNotificationsEnabled } from "@/lib/notifications/config";
+import { getSalesTrends } from "@/lib/sales-trends";
+import { parsePeriod } from "@/lib/sales-trends-math";
 import { isUnsettled } from "@/lib/vehicle-balance";
 
-type Params = { view?: string; date?: string; from?: string; to?: string; vehicleId?: string; compareVehicleId?: string };
+type Params = { view?: string; date?: string; period?: string; product?: string; tab?: string };
 
 export default async function Home({ searchParams }: { searchParams?: Promise<Params> }) {
   const params = await searchParams;
   const date = params?.date ? resolveDashboardDate(params.date) : undefined;
 
-  // Only the view on screen is loaded: the charts read months of deliveries.
+  // Only the view on screen is loaded: trends read two periods of deliveries.
   if (params?.view === "trends") {
-    const analytics = await getAnalyticsPayload({
-      from: params.from,
-      to: params.to,
-      vehicleId: params.vehicleId,
-      compareVehicleId: params.compareVehicleId,
-    });
-    return (
-      <div className="flex flex-col gap-4">
-        <ViewSwitch view="trends" date={date} />
-        <DashboardTrends analytics={analytics} date={date} />
-      </div>
-    );
+    const { data, error } = await getSalesTrends({ period: parsePeriod(params.period), date });
+    const tab = params.tab === "products" || params.tab === "cash" ? params.tab : "vehicles";
+    return <DashboardTrends data={data} error={error} date={date} initialProductId={params.product} initialTab={tab} />;
   }
 
   const [dashboard, currentUser] = await Promise.all([getDashboardPayload({ date: params?.date }), getCurrentUser()]);
