@@ -83,6 +83,10 @@ export type DashboardPayload = {
   billsDraftCount: number;
   billsLockedCount: number;
 
+  // Last month's bills by status, so a month that was never finished stands out.
+  // "Generated" means issued (generated or locked); cancelled bills are not counted.
+  previousMonthBills: { label: string; issued: number; locked: number; awaitingLock: number; draft: number };
+
   // Setup counts
   activeRoutes: number;
   activeCustomers: number;
@@ -123,6 +127,7 @@ function fallbackPayload(today: string, error?: string): DashboardPayload {
     totalCollectedThisMonth: "0.00",
     billsDraftCount: 0,
     billsLockedCount: 0,
+    previousMonthBills: { label: "", issued: 0, locked: 0, awaitingLock: 0, draft: 0 },
     activeRoutes: 0,
     activeCustomers: 0,
     activeVehicles: 0,
@@ -148,6 +153,7 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
   try {
     const cityId = await getCurrentCityId();
     const { start: monthStart } = getMonthBounds(new Date(`${today}T00:00:00.000Z`));
+    const previousMonthStart = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() - 1, 1));
 
     const [
       routes,
@@ -160,6 +166,7 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       outstanding,
       customersDueThisMonth,
       billsThisMonth,
+      previousMonthStatusCounts,
       reconciliationToday,
     ] = await withDbTimeout(
       Promise.all([
@@ -208,6 +215,12 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
         prisma.monthlyBill.findMany({
           where: { route: { cityId }, billingMonth: monthStart },
           select: { status: true, deliveryAmount: true, paymentAmount: true },
+        }),
+        // A count per status in SQL, not the bills themselves.
+        prisma.monthlyBill.groupBy({
+          by: ["status"],
+          where: { route: { cityId }, billingMonth: previousMonthStart },
+          _count: { _all: true },
         }),
         getReconciliationPayload({ cycleDate: today }),
       ]),
@@ -363,6 +376,20 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       totalCollectedThisMonth: totalCollectedThisMonth.toFixed(2),
       billsDraftCount,
       billsLockedCount,
+      previousMonthBills: (() => {
+        const countOf = (status: string) =>
+          previousMonthStatusCounts.find((row) => row.status === status)?._count._all ?? 0;
+        const locked = countOf("LOCKED");
+        const awaitingLock = countOf("GENERATED");
+
+        return {
+          label: previousMonthStart.toLocaleString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" }),
+          issued: locked + awaitingLock,
+          locked,
+          awaitingLock,
+          draft: countOf("DRAFT"),
+        };
+      })(),
       activeRoutes: routes.length,
       activeCustomers: customerCount,
       activeVehicles: vehicleCount,

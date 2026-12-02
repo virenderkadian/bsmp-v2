@@ -185,7 +185,7 @@ export default async function Home({
         <h2 className="mb-2 text-base font-semibold text-text-primary">
           This month&apos;s billing cycle
         </h2>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <SummaryCard
             label="Bills generated"
             value={`${dashboard.billsGeneratedThisMonth} / ${dashboard.totalCustomersDueThisMonth}`}
@@ -200,6 +200,14 @@ export default async function Home({
             label="Bill status"
             value={`${dashboard.billsLockedCount} locked`}
             note={`${dashboard.billsDraftCount} still in draft`}
+          />
+          <SummaryCard
+            label={`Last month's bills (${dashboard.previousMonthBills.label})`}
+            value={`${dashboard.previousMonthBills.issued} generated`}
+            note={`${dashboard.previousMonthBills.locked} locked · ${dashboard.previousMonthBills.awaitingLock} not locked yet · ${dashboard.previousMonthBills.draft} draft`}
+            tone={
+              dashboard.previousMonthBills.awaitingLock + dashboard.previousMonthBills.draft > 0 ? "warning" : "success"
+            }
           />
         </div>
       </section>
