@@ -68,6 +68,13 @@ test.describe("Dashboard date and card details", () => {
   });
 });
 
+test("the billing section shows last month's bills by status", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByText(/^Last month's bills \(/)).toBeVisible();
+  await expect(page.getByText(/ generated$/).first()).toBeVisible();
+  await expect(page.getByText(/ locked · \d+ not locked yet · \d+ draft/)).toBeVisible();
+});
+
 test("Unsettled vehicles opens each vehicle's cash position", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: /^Unsettled vehicles/ }).click();
