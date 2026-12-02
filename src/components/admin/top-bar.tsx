@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { AccessibleCity } from "@/app/layout";
 import { setActiveCity } from "@/app/session-actions";
-import { ArrowLeftIcon, InfoIcon } from "@/components/admin/icons";
+import { ArrowLeftIcon, InfoIcon, MenuIcon } from "@/components/admin/icons";
 import { useTopBarMetric } from "@/components/admin/page-metric";
 import { appNavigation } from "@/lib/navigation";
 
@@ -144,9 +144,12 @@ function CitySwitcher({ cities, activeCityId }: { cities: AccessibleCity[]; acti
 export function TopBar({
   cities,
   activeCityId,
+  onOpenMenu,
 }: {
   cities: AccessibleCity[];
   activeCityId: string | null;
+  // Below the lg breakpoint the sidebar does not exist, so this opens the menu drawer.
+  onOpenMenu?: () => void;
 }) {
   const pathname = usePathname();
   const [now, setNow] = useState(new Date());
@@ -165,6 +168,16 @@ export function TopBar({
     <header className="sticky top-0 z-20 border-b border-surface-border bg-app-bg/95 px-6 py-3 backdrop-blur transition-colors duration-200 print:hidden">
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-center gap-2">
+          {onOpenMenu ? (
+            <button
+              type="button"
+              onClick={onOpenMenu}
+              aria-label="Open menu"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-surface-border-strong bg-surface text-text-secondary transition-colors hover:bg-surface-muted hover:text-text-primary lg:hidden"
+            >
+              <MenuIcon className="h-5 w-5" />
+            </button>
+          ) : null}
           {currentPage && "backHref" in currentPage && currentPage.backHref ? (
             <Link
               href={currentPage.backHref}
