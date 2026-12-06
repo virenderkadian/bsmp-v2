@@ -174,11 +174,8 @@ export async function generateMonthlyBills(
     // Collection ledger: how much each customer has paid that isn't already
     // frozen into a locked bill (see src/lib/bill-ledger.ts). This — not the
     // payment date — is what the open bill being generated collects.
-    // City-wide for the whole-month batch — every customer's own entry is read
-    // exactly once out of it. For one customer, that same shape (VERIFIED
-    // payments and LOCKED bills across the whole city) would pull hundreds of
-    // rows nobody reads to answer a question about one person, so this scopes
-    // the equivalent lookup to just them instead of calling the shared helper.
+    // City-wide for the whole-month batch (one summed row per customer), or
+    // just this customer for a single-customer generate.
     const customerLedger = customerId
       ? new Map([[customerId, await getSingleCustomerLedger(prisma, cityId, customerId)]])
       : await getCityCustomerLedger(prisma, cityId);
@@ -485,14 +482,14 @@ export async function updateMonthlyBillStatus(
     let data: Prisma.MonthlyBillUpdateInput = { status: nextStatus };
 
     if (nextStatus !== "CANCELLED") {
-      const ledger = await getCityCustomerLedger(prisma, cityId);
-      const entry = ledger.get(before.customerId);
+      // Only this bill's customer matters here — no need to total the city.
+      const entry = await getSingleCustomerLedger(prisma, cityId, before.customerId);
       // Exclude THIS bill's own frozen amount when it's currently LOCKED, so a
       // LOCKED -> DRAFT revert gives its collections back to the open pool
       // instead of double-counting them.
       const otherLockedPaid =
-        (entry?.lockedPaid ?? 0) - (before.status === "LOCKED" ? Number(before.paymentAmount) : 0);
-      const paymentAmount = Math.max(0, (entry?.totalVerified ?? 0) - otherLockedPaid);
+        entry.lockedPaid - (before.status === "LOCKED" ? Number(before.paymentAmount) : 0);
+      const paymentAmount = Math.max(0, entry.totalVerified - otherLockedPaid);
       const openingBalance = Number(before.openingBalance);
       const deliveryAmount = Number(before.deliveryAmount);
       data = {

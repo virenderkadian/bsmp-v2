@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/current-user";
@@ -17,7 +18,9 @@ export async function getCurrentCityId(): Promise<string> {
   return cityId;
 }
 
-async function resolveCurrentCityId(): Promise<string> {
+// cache(): resolved once per request. setCityContext above deliberately stays
+// outside the cache so every caller's async chain still gets the city context.
+const resolveCurrentCityId = cache(async function resolveCurrentCityId(): Promise<string> {
   const user = await getCurrentUser();
   const cookieStore = await cookies();
   const cookieCityId = cookieStore.get(ACTIVE_CITY_COOKIE)?.value;
@@ -60,4 +63,4 @@ async function resolveCurrentCityId(): Promise<string> {
   }
 
   return assignedCityIds[0];
-}
+});

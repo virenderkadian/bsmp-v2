@@ -68,3 +68,47 @@ export function customersOwing(bills: IssuedBill[], payments: Map<string, Custom
   }
   return owing;
 }
+
+// Any bill, for working out a customer's balance right now.
+export type BalanceBill = {
+  month: string; // YYYY-MM
+  status: "DRAFT" | "GENERATED" | "LOCKED" | "CANCELLED";
+  paymentAmount: number;
+  closingBalance: number;
+};
+
+// What the customer owes right now (the customer profile's "Outstanding").
+//
+// The same rule as outstandingOnBill, applied to their latest bill that wasn't
+// cancelled. A DRAFT bill is a generated bill that was reverted: it still holds
+// the payments it was generated with, so it is treated like GENERATED (its
+// paymentAmount is already inside its closing balance and must not be taken off
+// twice). With no bill yet, it is the customer's own opening balance less
+// everything received.
+//
+// Negative means the customer has paid in advance.
+export function currentBalance(bills: BalanceBill[], payments: CustomerPayments | undefined, staticOpening: number): number {
+  let latest: BalanceBill | undefined;
+  for (const bill of bills) {
+    if (bill.status === "CANCELLED") continue;
+    if (!latest || bill.month > latest.month) latest = bill;
+  }
+
+  if (!latest) {
+    const received = Math.max(0, (payments?.totalVerified ?? 0) - (payments?.lockedPaid ?? 0));
+    return cents(staticOpening - received);
+  }
+
+  return outstandingOnBill(
+    {
+      billId: "",
+      customerId: "",
+      routeId: "",
+      month: latest.month,
+      status: latest.status === "LOCKED" ? "LOCKED" : "GENERATED",
+      paymentAmount: latest.paymentAmount,
+      closingBalance: latest.closingBalance,
+    },
+    payments,
+  );
+}

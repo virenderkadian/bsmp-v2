@@ -2,7 +2,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { logAudit } from "@/lib/audit";
-import { customersOwing, type CustomerPayments, type IssuedBill } from "@/lib/customer-dues";
+import { customersOwing } from "@/lib/customer-dues";
+import { loadDues } from "@/lib/dues-data";
 import { withDbTimeout } from "@/lib/db-timeout";
 import { assertNotificationsEnabled } from "@/lib/notifications/config";
 import type { EnqueueResult, SkippedCustomer } from "@/lib/notifications/outbox";
@@ -65,20 +66,11 @@ export async function planPaymentReminders(cityId: string): Promise<ReminderPlan
   }
   const customerIds = candidateRows.map((row) => row.customerId);
 
-  const [issuedBills, verified, customers] = await withDbTimeout(
+  // Each customer's latest issued bill and their ledger totals, one row each
+  // (dues-data.ts) — not every bill they ever had.
+  const [{ issued, payments }, customers] = await withDbTimeout(
     Promise.all([
-      prisma.monthlyBill.findMany({
-        where: { customerId: { in: customerIds }, status: { in: ["GENERATED", "LOCKED"] }, route: { cityId } },
-        select: {
-          id: true, customerId: true, routeId: true, billingMonth: true, status: true, paymentAmount: true, closingBalance: true,
-          route: { select: { isActive: true, code: true, name: true, vehicle: { select: { id: true, code: true, name: true } } } },
-        },
-      }),
-      prisma.payment.groupBy({
-        by: ["customerId"],
-        where: { customerId: { in: customerIds }, status: "VERIFIED", route: { cityId } },
-        _sum: { amount: true },
-      }),
+      loadDues(cityId, customerIds),
       prisma.customer.findMany({
         where: { id: { in: customerIds }, cityId },
         select: { id: true, code: true, name: true, mobile: true, whatsappOptInAt: true },
@@ -87,27 +79,16 @@ export async function planPaymentReminders(cityId: string): Promise<ReminderPlan
     "Loading reminder details",
     20_000,
   );
-
-  const issued: IssuedBill[] = issuedBills.map((bill) => ({
-    billId: bill.id,
-    customerId: bill.customerId,
-    routeId: bill.routeId,
-    month: bill.billingMonth.toISOString().slice(0, 7),
-    status: bill.status as "GENERATED" | "LOCKED",
-    paymentAmount: Number(bill.paymentAmount),
-    closingBalance: Number(bill.closingBalance),
-  }));
-  const lockedPaid = new Map<string, number>();
-  for (const bill of issued) {
-    if (bill.status === "LOCKED") {
-      lockedPaid.set(bill.customerId, (lockedPaid.get(bill.customerId) ?? 0) + bill.paymentAmount);
-    }
-  }
-  const payments = new Map<string, CustomerPayments>(
-    verified.map((row) => [row.customerId, { totalVerified: Number(row._sum.amount ?? 0), lockedPaid: lockedPaid.get(row.customerId) ?? 0 }]),
+  const routes = await withDbTimeout(
+    prisma.route.findMany({
+      where: { id: { in: [...new Set(issued.map((bill) => bill.routeId))] }, cityId },
+      select: { id: true, isActive: true, code: true, name: true, vehicle: { select: { id: true, code: true, name: true } } },
+    }),
+    "Loading reminder routes",
+    15_000,
   );
-  const routeActive = new Map(issuedBills.map((bill) => [bill.routeId, bill.route.isActive]));
-  const routeInfo = new Map(issuedBills.map((bill) => [bill.routeId, bill.route]));
+  const routeActive = new Map(routes.map((route) => [route.id, route.isActive]));
+  const routeInfo = new Map(routes.map((route) => [route.id, route]));
   const customerById = new Map(customers.map((customer) => [customer.id, customer]));
 
   const candidates: ReminderCandidate[] = [];

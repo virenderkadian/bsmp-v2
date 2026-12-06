@@ -10,23 +10,11 @@
 // forward as the next month's opening). This needs no per-payment tagging and
 // no schema change — the lock status is the boundary.
 
-// Minimal structural client type — see the note in src/lib/customer-code.ts for
-// why this isn't Prisma.TransactionClient/PrismaClient. Both the extended
-// client and a $transaction tx client satisfy this shape.
-type LedgerClient = {
-  payment: {
-    findMany: (args: {
-      where: { status: "VERIFIED"; route: { cityId: string } };
-      select: { customerId: true; amount: true };
-    }) => Promise<Array<{ customerId: string; amount: unknown }>>;
-  };
-  monthlyBill: {
-    findMany: (args: {
-      where: { status: "LOCKED"; route: { cityId: string } };
-      select: { customerId: true; paymentAmount: true };
-    }) => Promise<Array<{ customerId: string; paymentAmount: unknown }>>;
-  };
-};
+import type { prisma } from "@/lib/prisma";
+
+// Typed off the app's own extended client (type-only import: nothing from
+// prisma.ts is loaded at runtime here). Every caller passes `prisma` itself.
+type LedgerClient = Pick<typeof prisma, "payment" | "monthlyBill">;
 
 export type CustomerLedger = {
   // Sum of every VERIFIED payment for the customer (all dates, all routes).
@@ -36,18 +24,46 @@ export type CustomerLedger = {
 };
 
 // Per-customer totals for the whole city.
+//
+// Summed in Postgres (GROUP BY customerId): one row per customer comes back,
+// not every payment and locked bill the city has ever had. The old row-by-row
+// version grew with all history and was a major source of DB egress.
 export async function getCityCustomerLedger(
   client: LedgerClient,
   cityId: string,
 ): Promise<Map<string, CustomerLedger>> {
-  const [payments, lockedBills] = await Promise.all([
-    client.payment.findMany({
-      where: { status: "VERIFIED", route: { cityId } },
-      select: { customerId: true, amount: true },
+  return sumLedger(client, cityId);
+}
+
+// The same totals for just these customers — for screens that already know
+// who they care about (who owes, reminders, the driver's dues list).
+export async function getLedgerForCustomers(
+  client: LedgerClient,
+  cityId: string,
+  customerIds: string[],
+): Promise<Map<string, CustomerLedger>> {
+  if (customerIds.length === 0) {
+    return new Map();
+  }
+  return sumLedger(client, cityId, customerIds);
+}
+
+async function sumLedger(
+  client: LedgerClient,
+  cityId: string,
+  customerIds?: string[],
+): Promise<Map<string, CustomerLedger>> {
+  const forCustomers = customerIds ? { customerId: { in: customerIds } } : {};
+  const [paymentSums, lockedSums] = await Promise.all([
+    client.payment.groupBy({
+      by: ["customerId"],
+      where: { status: "VERIFIED", route: { cityId }, ...forCustomers },
+      _sum: { amount: true },
     }),
-    client.monthlyBill.findMany({
-      where: { status: "LOCKED", route: { cityId } },
-      select: { customerId: true, paymentAmount: true },
+    client.monthlyBill.groupBy({
+      by: ["customerId"],
+      where: { status: "LOCKED", route: { cityId }, ...forCustomers },
+      _sum: { paymentAmount: true },
     }),
   ]);
 
@@ -62,11 +78,11 @@ export async function getCityCustomerLedger(
     return created;
   };
 
-  for (const payment of payments) {
-    ensure(payment.customerId).totalVerified += Number(payment.amount);
+  for (const row of paymentSums) {
+    ensure(row.customerId).totalVerified += Number(row._sum.amount ?? 0);
   }
-  for (const bill of lockedBills) {
-    ensure(bill.customerId).lockedPaid += Number(bill.paymentAmount);
+  for (const row of lockedSums) {
+    ensure(row.customerId).lockedPaid += Number(row._sum.paymentAmount ?? 0);
   }
 
   return ledger;
@@ -82,48 +98,29 @@ export function receivedAgainstOpenBill(ledger: CustomerLedger | undefined): num
   return Math.max(0, ledger.totalVerified - ledger.lockedPaid);
 }
 
-// A minimal client type for the single-customer path — the where clauses carry
-// customerId as well as cityId, so it is not the same shape as LedgerClient
-// above and can't reuse it.
-type SingleCustomerLedgerClient = {
-  payment: {
-    findMany: (args: {
-      where: { status: "VERIFIED"; customerId: string; route: { cityId: string } };
-      select: { amount: true };
-    }) => Promise<Array<{ amount: unknown }>>;
-  };
-  monthlyBill: {
-    findMany: (args: {
-      where: { status: "LOCKED"; customerId: string; route: { cityId: string } };
-      select: { paymentAmount: true };
-    }) => Promise<Array<{ paymentAmount: unknown }>>;
-  };
-};
-
 // The same totals as getCityCustomerLedger's per-customer entry, scoped to one
-// customer at the query level rather than pulling every payment and locked
-// bill in the city to read a single entry back out of the map. Used where a
-// caller only ever needs one customer's figures — a single-customer bill
-// generate, most immediately.
+// customer and summed in Postgres. Use this wherever only one customer's
+// figures are needed (single-customer generate, one bill's status change,
+// the customer profile).
 export async function getSingleCustomerLedger(
-  client: SingleCustomerLedgerClient,
+  client: LedgerClient,
   cityId: string,
   customerId: string,
 ): Promise<CustomerLedger> {
   const [payments, lockedBills] = await Promise.all([
-    client.payment.findMany({
+    client.payment.aggregate({
       where: { status: "VERIFIED", customerId, route: { cityId } },
-      select: { amount: true },
+      _sum: { amount: true },
     }),
-    client.monthlyBill.findMany({
+    client.monthlyBill.aggregate({
       where: { status: "LOCKED", customerId, route: { cityId } },
-      select: { paymentAmount: true },
+      _sum: { paymentAmount: true },
     }),
   ]);
 
   return {
-    totalVerified: payments.reduce((total, payment) => total + Number(payment.amount), 0),
-    lockedPaid: lockedBills.reduce((total, bill) => total + Number(bill.paymentAmount), 0),
+    totalVerified: Number(payments._sum.amount ?? 0),
+    lockedPaid: Number(lockedBills._sum.paymentAmount ?? 0),
   };
 }
 

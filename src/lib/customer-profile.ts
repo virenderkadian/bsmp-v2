@@ -1,5 +1,6 @@
 import { getCurrentCityId } from "@/lib/current-city";
-import { getSingleCustomerLedger, receivedAgainstOpenBill } from "@/lib/bill-ledger";
+import { getSingleCustomerLedger } from "@/lib/bill-ledger";
+import { currentBalance } from "@/lib/customer-dues";
 import { withDbTimeout } from "@/lib/db-timeout";
 import { prisma } from "@/lib/prisma";
 import { getPaymentsPayload, type PaymentRecord } from "@/lib/payments";
@@ -126,8 +127,22 @@ export async function getCustomerProfilePayload(customerId: string): Promise<Cus
       return fallbackPayload("Customer not found.");
     }
 
-    const latestClosing = bills.length > 0 ? Number(bills[0].closingBalance) : Number(customer.openingBalance);
-    const outstandingBalance = toMoney(latestClosing - receivedAgainstOpenBill(ledger));
+    // Same rule as the dues screens (customer-dues.ts). The old
+    // "latest closing − received" took payments off a GENERATED bill twice: its
+    // closing balance already has them deducted (a fully-paid ₹28,645 bill read
+    // as −₹28,645).
+    const outstandingBalance = toMoney(
+      currentBalance(
+        bills.map((bill) => ({
+          month: bill.billingMonth.toISOString().slice(0, 7),
+          status: bill.status,
+          paymentAmount: Number(bill.paymentAmount),
+          closingBalance: Number(bill.closingBalance),
+        })),
+        ledger,
+        Number(customer.openingBalance),
+      ),
+    );
 
     return {
       dbConnected: true,

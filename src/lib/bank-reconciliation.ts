@@ -14,12 +14,10 @@ export type BankReconciliationPayload = {
 // currently open (not yet LOCKED) bill, one row per customer with their open
 // bills' balances summed.
 //
-// Deliberately NOT lib/bill-ledger.ts's getCityCustomerLedger — that sums
-// every VERIFIED payment and every LOCKED bill ever recorded for the city,
-// unbounded and growing every month (the same query shape behind the
-// September 2026 egress overage). This instead reads only currently-open
-// bills, bounded by how many are unpaid right now rather than by all-time
-// history.
+// Reads only currently-open bills, bounded by how many are unpaid right now.
+// (lib/bill-ledger.ts's ledger is summed in SQL since Dec 2026, so it is no
+// longer the unbounded row-by-row read it once was, but this screen needs open
+// bills, not ledger totals.)
 export async function getBankReconciliationPayload(): Promise<BankReconciliationPayload> {
   try {
     const cityId = await getCurrentCityId();

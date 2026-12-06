@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { customersOwing, outstandingOnBill, type CustomerPayments, type IssuedBill } from "@/lib/customer-dues";
+import { customersOwing, outstandingOnBill, type CustomerPayments, type IssuedBill, currentBalance, type BalanceBill } from "@/lib/customer-dues";
 
 const bill = (over: Partial<IssuedBill> & Pick<IssuedBill, "month">): IssuedBill => ({
   billId: `bill-${over.month}`, customerId: "c1", routeId: "r1", status: "GENERATED", paymentAmount: 0, closingBalance: 0, ...over,
@@ -68,5 +68,60 @@ describe("customersOwing", () => {
       bill({ month: "2026-10", customerId: "c2", billId: "b2", closingBalance: 200 }),
     ], none);
     expect([...owing.keys()].sort()).toEqual(["c1", "c2"]);
+  });
+});
+
+describe("currentBalance (customer profile outstanding)", () => {
+  const bill = (over: Partial<BalanceBill>): BalanceBill => ({
+    month: "2026-11",
+    status: "GENERATED",
+    paymentAmount: 0,
+    closingBalance: 0,
+    ...over,
+  });
+
+  it("does not take a GENERATED bill's own payments off twice (real case: fully paid bill)", () => {
+    // Nov bill: delivery 28,645, paid 28,645, closing 0. Old profile showed −28,645.
+    const payments = { totalVerified: 28645, lockedPaid: 0 };
+    expect(currentBalance([bill({ paymentAmount: 28645, closingBalance: 0 })], payments, 0)).toBe(0);
+  });
+
+  it("keeps a GENERATED bill's balance when nothing new was paid (real case: 405 left)", () => {
+    const payments = { totalVerified: 48130, lockedPaid: 32130 };
+    expect(currentBalance([bill({ paymentAmount: 16000, closingBalance: 405 })], payments, 0)).toBe(405);
+  });
+
+  it("takes off money verified after the bill was generated", () => {
+    const payments = { totalVerified: 1300, lockedPaid: 0 };
+    expect(currentBalance([bill({ paymentAmount: 1000, closingBalance: 500 })], payments, 0)).toBe(200);
+  });
+
+  it("for a LOCKED latest bill, takes off everything received since the lock", () => {
+    const payments = { totalVerified: 1000, lockedPaid: 600 };
+    expect(currentBalance([bill({ status: "LOCKED", paymentAmount: 600, closingBalance: 900 })], payments, 0)).toBe(500);
+  });
+
+  it("treats a DRAFT (reverted) bill like GENERATED", () => {
+    const payments = { totalVerified: 1000, lockedPaid: 0 };
+    expect(currentBalance([bill({ status: "DRAFT", paymentAmount: 1000, closingBalance: 250 })], payments, 0)).toBe(250);
+  });
+
+  it("ignores a CANCELLED newer bill and uses the latest real one", () => {
+    const payments = { totalVerified: 0, lockedPaid: 0 };
+    const bills = [
+      bill({ month: "2026-12", status: "CANCELLED", closingBalance: 9999 }),
+      bill({ month: "2026-11", closingBalance: 700 }),
+    ];
+    expect(currentBalance(bills, payments, 0)).toBe(700);
+  });
+
+  it("with no bill, uses the customer's opening balance less everything received", () => {
+    expect(currentBalance([], { totalVerified: 300, lockedPaid: 0 }, 1000)).toBe(700);
+    expect(currentBalance([], undefined, 1000)).toBe(1000);
+  });
+
+  it("can go negative when the customer paid in advance", () => {
+    const payments = { totalVerified: 800, lockedPaid: 0 };
+    expect(currentBalance([bill({ status: "LOCKED", paymentAmount: 0, closingBalance: 500 })], payments, 0)).toBe(-300);
   });
 });
