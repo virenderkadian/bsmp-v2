@@ -260,7 +260,7 @@ function IncompleteDays({ data }: { data: TrendData }) {
               <span className="w-16 shrink-0 tabular-nums text-text-secondary">{shortDate(day.date)}</span>
               <span className="w-32 shrink-0 truncate font-medium text-text-primary">{names.get(day.vehicleId)}</span>
               {day.hasStock ? null : (
-                <Link href={`/reconciliation?cycleDate=${day.date}#vehicle-${day.vehicleId}`} prefetch={false} className={link}>
+                <Link href={`/reconciliation?cycleDate=${day.date}&view=entry&step=given&vehicle=${day.vehicleId}`} prefetch={false} className={link}>
                   Add vehicle stock
                 </Link>
               )}

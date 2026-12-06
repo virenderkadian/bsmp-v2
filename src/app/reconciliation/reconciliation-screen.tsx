@@ -1,303 +1,250 @@
 "use client";
 
-import { useState } from "react";
-import { BulkStockEntryDialog } from "@/app/reconciliation/bulk-stock-entry-dialog";
+import Link from "next/link";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { saveStockCells } from "@/app/reconciliation/actions";
 import { CashSalePaymentDialog } from "@/app/reconciliation/cash-sale-payment-dialog";
-import { StockEntryDialog } from "@/app/reconciliation/stock-entry-dialog";
-import { IconButton } from "@/components/admin/icon-button";
+import { shortDate } from "@/app/reconciliation/shared";
+import type { StockField } from "@/app/reconciliation/use-stock-drafts";
+import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
 import { EmptyState } from "@/components/admin/empty-state";
-import { PencilSquareIcon, SyncIcon, WalletIcon, WhatsAppIcon } from "@/components/admin/icons";
+import { useLoadingBar } from "@/components/admin/loading-bar";
 import { StatusBadge } from "@/components/admin/status-badge";
 import type { ReconciliationCycle, ReconciliationPayload } from "@/lib/reconciliation";
 import { formatMoney, formatQty } from "@/lib/reconciliation-format";
 import { buildVehicleShareMessage, buildWhatsAppShareUrl } from "@/lib/reconciliation-share";
+import { cycleState, daySummary, isCycleReconciled, parseStockQty, previewCashSale, previewLine } from "@/lib/stock-entry-math";
+import { cn } from "@/lib/utils";
 
-function formatDate(value: string) {
-  return new Date(`${value}T00:00:00.000Z`).toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+type Line = ReconciliationCycle["products"][number];
+
+const linkButton =
+  "inline-flex h-10 items-center justify-center rounded-lg border border-surface-border-strong bg-surface px-4 text-sm font-medium text-text-primary transition-colors hover:border-accent hover:bg-surface-muted";
+const columns = "md:grid-cols-[minmax(0,1.4fr)_repeat(5,minmax(0,1fr))]";
+
+function entryHref(cycle: ReconciliationCycle, step: "given" | "returned") {
+  return `/reconciliation?cycleDate=${cycle.cycleDate}&view=entry&step=${step}&vehicle=${cycle.vehicleId}`;
 }
 
-// "a, b and c" rather than "a and b and c".
-function formatList(items: string[]) {
-  if (items.length <= 1) {
-    return items.join("");
-  }
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-}
-
-// A shift can be covered by more than one route — a vehicle picking up
-// another's customers while it is off the road. Names them all, marking any
-// that has since been handed back so a figure it contributed doesn't look
-// like it came from nowhere.
-function formatRoutes(routes: ReconciliationCycle["eveningRoutes"], emptyLabel: string) {
-  if (routes.length === 0) {
-    return emptyLabel;
-  }
-  return formatList(routes.map((route) => (route.reassignedAway ? `${route.name} (reassigned)` : route.name)));
-}
-
-// Shown only when a shift's figure is the sum of more than one route, so the
-// office can check the split against what they expect. A single route adds
-// nothing but noise — the column above already says it.
-// A shift's delivered figure, with the per-route split behind a hover when
-// more than one route went into it. Printed inline it was noise on every row
-// of every vehicle; the split only matters when someone is checking a total
-// that came from two rounds. A native title rather than a positioned tooltip
-// because the table sits in an overflow-x-auto container, which would clip
-// one. The dotted underline is what says there is something to hover.
-function Delivered({
-  quantity,
-  splits,
-}: {
-  quantity: string;
-  splits: ReconciliationCycle["products"][number]["eveningByRoute"];
+// A saved figure that turns into a box when clicked. Enter saves that one figure, Escape and
+// clicking away leave it as it was.
+function Figure({ label, shown, initial, editing, text, pending, onStart, onType, onSave, onCancel }: {
+  label: string;
+  shown: string;
+  initial: string;
+  editing: boolean;
+  text: string;
+  pending: boolean;
+  onStart: (initial: string) => void;
+  onType: (text: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
 }) {
-  if (splits.length < 2) {
-    return <>{formatQty(quantity)}</>;
+  if (!editing) {
+    return (
+      <button
+        type="button"
+        aria-label={`Change ${label}`}
+        onClick={() => onStart(initial)}
+        className="h-9 w-full max-w-28 cursor-text rounded-md border border-dashed border-surface-border-strong bg-surface px-2 text-right text-sm tabular-nums text-text-primary transition-colors hover:border-accent"
+      >
+        {shown}
+      </button>
+    );
   }
-
   return (
-    <span
-      title={splits.map((split) => `${split.routeName} ${formatQty(split.quantity)}`).join(" · ")}
-      className="cursor-help underline decoration-dotted underline-offset-4"
-    >
-      {formatQty(quantity)}
-    </span>
+    <input
+      autoFocus
+      aria-label={label}
+      inputMode="decimal"
+      value={text}
+      readOnly={pending}
+      onFocus={(event) => event.currentTarget.select()}
+      onChange={(event) => onType(event.target.value)}
+      onBlur={() => (pending ? undefined : onCancel())}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          onSave();
+        }
+        if (event.key === "Escape") onCancel();
+      }}
+      className="h-9 w-full max-w-28 rounded-md border-2 border-accent bg-surface px-2 text-right text-sm font-semibold tabular-nums text-text-primary outline-none"
+    />
   );
 }
 
-// Delivered + Leftover: everything that left the vehicle and has to be
-// accounted for. Equal to Given − Returned by definition, so it also works
-// as a check that the row balances. Purely a display figure — nothing here
-// changes what's stored or how the cash figures above it are computed.
-function totalOf(product: ReconciliationCycle["products"][number]) {
-  return Number(product.eveningDelivered) + Number(product.morningDelivered) + Number(product.leftover);
-}
+function VehicleDetail({ cycle, shareTemplate, onRecordCash }: { cycle: ReconciliationCycle; shareTemplate: string; onRecordCash: () => void }) {
+  const [editing, setEditing] = useState<{ productId: string; field: StockField; text: string } | null>(null);
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState("");
 
-function VehicleCycleSection({
-  cycle,
-  shareTemplate,
-  onEditStock,
-  onBulkEntry,
-  onRecordPayment,
-}: {
-  cycle: ReconciliationCycle;
-  shareTemplate: string;
-  onEditStock: () => void;
-  onBulkEntry: () => void;
-  onRecordPayment: () => void;
-}) {
-  const cashSaleAmount = Number(cycle.cashSaleAmount);
-  const balance = Number(cycle.balance);
-  const isReady = cycle.hasEveningEntry && cycle.hasMorningEntry && cycle.hasStockEntry;
+  const typedFor = (productId: string) => {
+    if (editing?.productId !== productId) return {};
+    const value = parseStockQty(editing.text);
+    return typeof value === "number" ? { [editing.field]: value } : {};
+  };
+  const cancel = () => {
+    setEditing(null);
+    setError("");
+  };
+  const save = (line: Line) => {
+    if (!editing) return;
+    const value = parseStockQty(editing.text);
+    if (value === null) return cancel();
+    if (value === "invalid") return setError("Enter a quantity of 0 or more, with up to 3 decimals.");
+    if (line.stockSaved && Number(line[editing.field]) === value) return cancel();
+    startTransition(async () => {
+      const result = await saveStockCells([{ vehicleId: cycle.vehicleId, cycleDate: cycle.cycleDate, productId: line.productId, [editing.field]: value }]);
+      if (result.status === "success") cancel();
+      else setError(result.message ?? "Could not save. Please try again.");
+    });
+  };
 
-  // What is still missing, said once. Three separate badges on every vehicle
-  // was three things to read per row when the useful answer is usually "ready"
-  // or one specific gap.
-  const pending = [
-    cycle.hasEveningEntry ? null : "evening entry",
-    cycle.hasMorningEntry ? null : "morning entry",
-    cycle.hasStockEntry ? null : "stock",
-  ].filter((item): item is string => item !== null);
+  const figure = (line: Line, field: StockField) => {
+    const known = line.stockSaved;
+    const isEditing = editing?.productId === line.productId && editing.field === field;
+    return (
+      <div className="flex flex-col items-end gap-1">
+        <Figure
+          label={`${line.productName} ${field}`}
+          shown={known ? `${formatQty(line[field])} ${line.unit}` : "–"}
+          initial={known ? String(Number(line[field])) : ""}
+          editing={isEditing}
+          text={isEditing ? editing.text : ""}
+          pending={pending}
+          onStart={(initial) => {
+            setError("");
+            setEditing({ productId: line.productId, field, text: initial });
+          }}
+          onType={(text) => setEditing({ productId: line.productId, field, text })}
+          onSave={() => save(line)}
+          onCancel={cancel}
+        />
+        {isEditing && known ? <span className="text-xs text-text-secondary">was {formatQty(line[field])} {line.unit}</span> : null}
+      </div>
+    );
+  };
 
-  const shareUrl = buildWhatsAppShareUrl(buildVehicleShareMessage(cycle, shareTemplate));
+  const split = (line: Line) => {
+    const parts = [
+      Number(line.eveningDelivered) ? `${formatQty(line.eveningDelivered)} evening` : "",
+      Number(line.morningDelivered) ? `${formatQty(line.morningDelivered)} morning` : "",
+    ].filter(Boolean);
+    const routes = [...line.eveningByRoute, ...line.morningByRoute];
+    return { text: parts.join(" · "), title: routes.map((route) => `${route.routeName} ${formatQty(route.quantity)}`).join(" · ") };
+  };
+
+  const preview = editing ? previewCashSale(cycle, typedFor) : null;
 
   return (
-    // A section and a rule rather than a card. Border, radius and shadow each
-    // say "separate object", and stamping them on all eight vehicles made the
-    // frame mean nothing while burying the one round that needs attention.
-    <section id={`vehicle-${cycle.vehicleId}`} className="scroll-mt-24 border-t border-surface-border py-5 first:border-t-0 first:pt-0">
-      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-        <div>
-          <h2 className="text-base font-semibold text-text-primary">
-            {cycle.vehicleCode} · {cycle.vehicleName}
-          </h2>
-          <p className="mt-0.5 text-sm text-text-secondary">
-            {formatRoutes(cycle.eveningRoutes, "no evening route")} {formatDate(cycle.eveningDate)} →{" "}
-            {formatRoutes(cycle.morningRoutes, "no morning route")} {formatDate(cycle.cycleDate)}
-          </p>
-          <div className="mt-2">
-            {isReady ? (
-              <StatusBadge tone="success">Ready</StatusBadge>
-            ) : (
-              <StatusBadge tone="warning">Waiting on {formatList(pending)}</StatusBadge>
-            )}
+    <div className="border-t border-surface-border bg-surface-muted px-4 py-3">
+      <div className={cn("hidden gap-3 pb-2 text-xs font-medium text-text-secondary md:grid", columns)}>
+        {["Product", "Given", "Delivered", "Returned", "Cash sale", "Value"].map((heading, index) => (
+          <span key={heading} className={index ? "text-right" : ""}>{heading}</span>
+        ))}
+      </div>
+      {cycle.products.map((line) => {
+        const now = previewLine(line, typedFor(line.productId));
+        const changed = editing?.productId === line.productId && now.leftover !== Number(line.leftover);
+        const delivered = split(line);
+        const priced = now.stockSaved;
+        const label = (text: string) => <span className="text-xs text-text-secondary md:hidden">{text}</span>;
+        return (
+          <div key={line.productId} data-product={line.productName} className={cn("grid grid-cols-2 items-start gap-3 border-t border-surface-border py-3 text-sm tabular-nums", columns)}>
+            <span className="col-span-2 font-medium text-text-primary md:col-span-1 md:pt-2">{line.productName}</span>
+            <div className="flex flex-col items-end gap-1">{label("Given")}{figure(line, "given")}</div>
+            <div className="flex flex-col items-end gap-1 md:pt-2" title={delivered.title || undefined}>
+              {label("Delivered")}
+              <span className="text-text-primary">{formatQty(Number(line.eveningDelivered) + Number(line.morningDelivered))} {line.unit}</span>
+              <span className="text-xs text-text-secondary">{delivered.text}</span>
+            </div>
+            <div className="flex flex-col items-end gap-1">{label("Returned")}{figure(line, "returned")}</div>
+            <div className="flex flex-col items-end gap-1 md:pt-2">
+              {label("Cash sale")}
+              <span className={cn("font-semibold", priced && now.leftover < 0 ? "text-status-danger-text" : "text-text-primary")}>
+                {priced ? `${formatQty(now.leftover)} ${line.unit}` : "–"}
+              </span>
+              {changed && line.stockSaved ? <span className="text-xs text-text-secondary">was {formatQty(line.leftover)}</span> : null}
+            </div>
+            <div className="col-start-2 flex flex-col items-end gap-1 md:col-start-auto md:pt-2">
+              {label("Value")}
+              <span className={cn("font-semibold", priced && now.value < 0 ? "text-status-danger-text" : "text-text-primary")}>{priced ? formatMoney(now.value) : "–"}</span>
+            </div>
           </div>
-        </div>
-        {/* Icon-only, using the app's own icons — the pencil already means
-            edit on Customers and Vehicles, the wallet is the Payments sidebar
-            icon, so this row looks like the rest of the app rather than
-            inventing new symbols. Each carries a title + aria-label, which is
-            both the hover label and the accessible name. */}
-        <div className="flex flex-wrap gap-1.5">
-          <IconButton
-            type="button"
-            onClick={onEditStock}
-            title="Edit stock"
-            aria-label="Edit stock"
-            className="border border-surface-border-strong bg-surface text-text-primary shadow-sm hover:border-accent hover:bg-surface-muted"
-          >
-            <PencilSquareIcon className="h-[18px] w-[18px]" />
-          </IconButton>
-          <IconButton
-            type="button"
-            onClick={onBulkEntry}
-            title="Catch-up entry"
-            aria-label="Catch-up entry"
-            className="border border-surface-border-strong bg-surface text-text-primary shadow-sm hover:border-accent hover:bg-surface-muted"
-          >
-            <SyncIcon className="h-[18px] w-[18px]" />
-          </IconButton>
-          <IconButton
-            type="button"
-            onClick={onRecordPayment}
-            title="Record payment"
-            aria-label="Record payment"
-            className="border border-surface-border-strong bg-surface text-text-primary shadow-sm hover:border-accent hover:bg-surface-muted"
-          >
-            <WalletIcon className="h-[18px] w-[18px]" />
-          </IconButton>
-          <a
-            href={shareUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Share this vehicle on WhatsApp"
-            aria-label="Share this vehicle on WhatsApp"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-md bg-[#25d366] text-[#06351a] transition hover:brightness-95"
-          >
-            <WhatsAppIcon className="h-4 w-4" />
+        );
+      })}
+      {error ? <p role="alert" className="pb-2 text-sm text-status-danger-text">{error}</p> : null}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-surface-border pt-3">
+        <p className="text-xs text-text-secondary">
+          {editing
+            ? `Enter saves, Escape leaves it as it was${preview === null ? "" : ` · cash sale would be ${formatMoney(preview)}`}`
+            : "Click a given or returned figure to change it"}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <a href={buildWhatsAppShareUrl(buildVehicleShareMessage(cycle, shareTemplate))} target="_blank" rel="noopener noreferrer" className={linkButton}>
+            Share on WhatsApp
           </a>
+          {/* The row's own button already says this while cash is due. */}
+          {cycleState(cycle).kind === "collect" ? null : <SecondaryButton type="button" onClick={onRecordCash}>Record cash</SecondaryButton>}
         </div>
       </div>
+    </div>
+  );
+}
 
-      {!cycle.hasStockEntry ? (
-        <p className="mt-3 text-sm text-text-secondary">Stock not entered yet.</p>
-      ) : (
-        <>
-          <div className="mt-4 hidden overflow-x-auto sm:block">
-            <table className="w-full min-w-[640px] text-sm">
-              <thead className="text-xs font-semibold uppercase tracking-wide text-text-secondary">
-                <tr>
-                  <th className="px-3 py-2 text-left">Product</th>
-                  <th className="px-3 py-2 text-right">Given</th>
-                  <th className="px-3 py-2 text-right">Evening delivered</th>
-                  <th className="px-3 py-2 text-right">Morning delivered</th>
-                  <th className="px-3 py-2 text-right">Returned</th>
-                  <th className="px-3 py-2 text-right">Leftover</th>
-                  <th className="px-3 py-2 text-right">Total</th>
-                  <th className="px-3 py-2 text-right">Value</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {cycle.products.map((product) => {
-                  const leftover = Number(product.leftover);
-                  return (
-                    <tr key={product.productId}>
-                      <td className="px-3 py-2 font-medium text-text-primary">
-                        {product.productName} <span className="text-text-muted">({product.unit})</span>
-                      </td>
-                      <td className="px-3 py-2 text-right text-text-primary">{formatQty(product.given)}</td>
-                      <td className="px-3 py-2 text-right text-text-primary">
-                        <Delivered quantity={product.eveningDelivered} splits={product.eveningByRoute} />
-                      </td>
-                      <td className="px-3 py-2 text-right text-text-primary">
-                        <Delivered quantity={product.morningDelivered} splits={product.morningByRoute} />
-                      </td>
-                      <td className="px-3 py-2 text-right text-text-primary">{formatQty(product.returned)}</td>
-                      <td
-                        className={`px-3 py-2 text-right font-semibold ${leftover < 0 ? "text-rose-600" : "text-text-primary"}`}
-                      >
-                        {formatQty(product.leftover)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-semibold text-text-primary">
-                        {formatQty(totalOf(product))}
-                      </td>
-                      <td
-                        className={`px-3 py-2 text-right font-semibold ${leftover < 0 ? "text-rose-600" : "text-text-primary"}`}
-                      >
-                        {formatMoney(product.leftoverValue)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+function VehicleRow({ cycle, open, onToggle, onRecordCash, shareTemplate }: { cycle: ReconciliationCycle; open: boolean; onToggle: () => void; onRecordCash: () => void; shareTemplate: string }) {
+  const state = cycleState(cycle);
+  const known = isCycleReconciled(cycle);
+  const handedIn = `${formatMoney(cycle.paymentsReceived)} handed in`;
+  const short = cycle.products.find((line) => Number(line.leftover) < 0);
 
-          {/* An eight-column table can't survive a phone — each product
-              becomes its own block, with Total on a full-width row of its own
-              rather than orphaned inside a two-column grid. */}
-          <div className="mt-4 space-y-3 sm:hidden">
-            {cycle.products.map((product) => {
-              const leftover = Number(product.leftover);
-              const delivered = Number(product.eveningDelivered) + Number(product.morningDelivered);
-              return (
-                <div key={product.productId} className="rounded-lg border border-surface-border px-3 py-3">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="text-sm font-semibold text-text-primary">
-                      {product.productName} <span className="text-text-muted">({product.unit})</span>
-                    </span>
-                    <span
-                      className={`text-sm font-semibold ${leftover < 0 ? "text-rose-600" : "text-text-primary"}`}
-                    >
-                      {formatMoney(product.leftoverValue)}
-                    </span>
-                  </div>
-                  <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-                    <div className="flex justify-between gap-2">
-                      <span className="text-text-secondary">Given</span>
-                      <span className="font-medium text-text-primary">{formatQty(product.given)}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-text-secondary">Returned</span>
-                      <span className="font-medium text-text-primary">{formatQty(product.returned)}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-text-secondary">Delivered</span>
-                      <span className="font-medium text-text-primary">{formatQty(delivered)}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span className="text-text-secondary">Leftover</span>
-                      <span className={`font-semibold ${leftover < 0 ? "text-rose-600" : "text-text-primary"}`}>
-                        {formatQty(product.leftover)}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="mt-2 flex items-baseline justify-between border-t border-surface-border pt-1.5 text-xs">
-                    <span className="font-semibold text-text-secondary">Total accounted</span>
-                    <span className="text-sm font-semibold text-text-primary">{formatQty(totalOf(product))}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+  const view: { tone: "success" | "warning" | "danger"; badge: string; note: string; action: React.ReactNode } = (() => {
+    const link = (href: string, text: string) => <Link href={href} prefetch={false} className={cn(linkButton, "w-full md:w-auto")}>{text}</Link>;
+    switch (state.kind) {
+      case "no-stock":
+        return { tone: "warning", badge: "Stock not entered", note: "Nothing entered for this cycle", action: link(entryHref(cycle, "given"), "Enter stock") };
+      case "route-missing":
+        return {
+          tone: "warning",
+          badge: state.count > 1 ? `${state.count} routes not entered` : `${state.routeName} not entered`,
+          note: "Cash sale waits for the route",
+          action: link(`/daily-entry?routeId=${state.routeId}&entryDate=${state.entryDate}`, "Enter route"),
+        };
+      case "no-routes":
+        return { tone: "warning", badge: "No route", note: "No route is assigned to this vehicle", action: null };
+      case "collect":
+        return { tone: "warning", badge: `${formatMoney(state.amount)} to collect`, note: handedIn, action: <PrimaryButton type="button" onClick={onRecordCash} className="w-full md:w-auto">Record cash</PrimaryButton> };
+      case "shortage":
+        return {
+          tone: "danger",
+          badge: "Shortage",
+          note: short ? `${formatQty(-Number(short.leftover))} ${short.unit} of ${short.productName} unaccounted` : handedIn,
+          action: <SecondaryButton type="button" onClick={onToggle} className="w-full md:w-auto">Check figures</SecondaryButton>,
+        };
+      default:
+        return { tone: "success", badge: "Done", note: handedIn, action: null };
+    }
+  })();
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-surface-muted px-4 py-3">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary">
-                {cashSaleAmount < 0 ? "Difference (shortage)" : "Cash sale"}
-              </p>
-              <p className={`text-lg font-bold ${cashSaleAmount < 0 ? "text-rose-600" : "text-text-primary"}`}>
-                {formatMoney(cycle.cashSaleAmount)}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary">Payments received</p>
-              <p className="text-lg font-bold text-emerald-700">{formatMoney(cycle.paymentsReceived)}</p>
-            </div>
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-text-secondary">Balance</p>
-              <p className={`text-lg font-bold ${balance > 0 ? "text-amber-600" : "text-text-primary"}`}>
-                {formatMoney(cycle.balance)}
-              </p>
-            </div>
-          </div>
-        </>
-      )}
-    </section>
+  return (
+    <li id={`vehicle-${cycle.vehicleId}`} className="scroll-mt-24 border-t border-surface-border first:border-t-0">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1fr)_150px]">
+        <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-w-0 items-center gap-3 text-left text-sm font-semibold text-text-primary">
+          <span aria-hidden="true" className="w-3 shrink-0 text-text-secondary">{open ? "−" : "+"}</span>
+          <span className="truncate">{cycle.vehicleName}</span>
+        </button>
+        <span className="justify-self-end md:justify-self-start"><StatusBadge tone={view.tone}>{view.badge}</StatusBadge></span>
+        <span className="col-span-2 flex items-baseline justify-between gap-3 tabular-nums md:col-span-1 md:flex-col md:items-end md:gap-0">
+          <span className={cn("order-2 text-sm font-semibold md:order-1", known && Number(cycle.cashSaleAmount) < 0 ? "text-status-danger-text" : "text-text-primary")}>
+            {known ? formatMoney(cycle.cashSaleAmount) : "–"}
+          </span>
+          <span className="order-1 text-xs text-text-secondary md:order-2 md:text-right">{view.note}</span>
+        </span>
+        <span className="col-span-2 flex justify-end md:col-span-1">{view.action}</span>
+      </div>
+      {open ? <VehicleDetail cycle={cycle} shareTemplate={shareTemplate} onRecordCash={onRecordCash} /> : null}
+    </li>
   );
 }
 
@@ -308,68 +255,79 @@ export function ReconciliationScreen({
 }: {
   payload: ReconciliationPayload;
   shareTemplate: string;
-  // Arriving from the dashboard's "Record payment", that vehicle's payment dialog is open.
+  // Arriving from the dashboard's "Record payment", that vehicle's cash dialog is open.
   payVehicleId?: string;
 }) {
-  const [stockDialogVehicleId, setStockDialogVehicleId] = useState<string | null>(null);
-  const [bulkDialogVehicleId, setBulkDialogVehicleId] = useState<string | null>(null);
-  const [paymentDialogVehicleId, setPaymentDialogVehicleId] = useState<string | null>(payVehicleId ?? null);
+  const { isLoading } = useLoadingBar();
+  const [openIds, setOpenIds] = useState<Set<string>>(new Set(payVehicleId ? [payVehicleId] : []));
+  const [paymentVehicleId, setPaymentVehicleId] = useState<string | null>(payVehicleId ?? null);
+  const opened = useRef(false);
 
-  const stockDialogCycle = payload.cycles.find((cycle) => cycle.vehicleId === stockDialogVehicleId);
-  const bulkDialogVehicle = payload.vehicles.find((vehicle) => vehicle.id === bulkDialogVehicleId);
-  const paymentDialogCycle = payload.cycles.find((cycle) => cycle.vehicleId === paymentDialogVehicleId);
+  // A link to one vehicle (#vehicle-<id>) arrives with that vehicle open.
+  useEffect(() => {
+    if (opened.current) return;
+    opened.current = true;
+    const id = window.location.hash.replace("#vehicle-", "");
+    if (!id || !payload.cycles.some((cycle) => cycle.vehicleId === id)) return;
+    const frame = window.requestAnimationFrame(() => setOpenIds((current) => new Set(current).add(id)));
+    return () => window.cancelAnimationFrame(frame);
+  }, [payload.cycles]);
+
+  const paymentCycle = payload.cycles.find((cycle) => cycle.vehicleId === paymentVehicleId);
 
   if (payload.reconciliationProducts.length === 0) {
     return (
       <EmptyState message="No products are marked for reconciliation. Go to Products & Rates and mark the milk products (e.g. Buffalo Milk, Cow Milk, Lassi) as included in reconciliation." />
     );
   }
-
   if (payload.vehicles.length === 0) {
     return <EmptyState message="No active vehicles. Add a vehicle in Routes to start reconciliation." />;
   }
 
+  const summary = daySummary(payload.cycles);
+  const headline =
+    summary.toCollect >= 0.5
+      ? `${formatMoney(Math.round(summary.toCollect * 100) / 100)} to collect`
+      : summary.ready === 0
+        ? "Nothing to collect yet"
+        : summary.open === 0
+          ? "All collected"
+          : "Nothing to collect so far";
+  const evening = payload.cycles[0]?.eveningDate ?? payload.cycleDate;
+
+  const toggle = (id: string) =>
+    setOpenIds((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
   return (
-    <div>
-      {payload.cycles.map((cycle) => (
-        <VehicleCycleSection
-          key={cycle.vehicleId}
-          cycle={cycle}
-          shareTemplate={shareTemplate}
-          onEditStock={() => setStockDialogVehicleId(cycle.vehicleId)}
-          onBulkEntry={() => setBulkDialogVehicleId(cycle.vehicleId)}
-          onRecordPayment={() => setPaymentDialogVehicleId(cycle.vehicleId)}
-        />
-      ))}
+    <div className={cn("flex flex-col gap-4 transition-opacity", isLoading && "opacity-60")}>
+      <header className="flex flex-col gap-1">
+        <p className="text-xs text-text-secondary">Cycle of {shortDate(evening)} evening and {shortDate(payload.cycleDate)} morning</p>
+        <h2 className="text-3xl font-semibold tabular-nums text-text-primary">{headline}</h2>
+        <p className="text-sm tabular-nums text-text-secondary">
+          Cash sale {formatMoney(Math.round(summary.cashSale * 100) / 100)} from {summary.ready} {summary.ready === 1 ? "vehicle" : "vehicles"} · {formatMoney(summary.handedIn)} handed in
+          {summary.open ? ` · ${summary.open} not closed` : ""}
+        </p>
+      </header>
 
-      {stockDialogCycle ? (
-        <StockEntryDialog
-          open
-          dbConnected={payload.dbConnected}
-          cycle={stockDialogCycle}
-          reconciliationProducts={payload.reconciliationProducts}
-          onClose={() => setStockDialogVehicleId(null)}
-        />
-      ) : null}
+      <ul className="overflow-hidden rounded-lg border border-surface-border bg-surface">
+        {payload.cycles.map((cycle) => (
+          <VehicleRow
+            key={`${cycle.vehicleId}-${cycle.cycleDate}`}
+            cycle={cycle}
+            shareTemplate={shareTemplate}
+            open={openIds.has(cycle.vehicleId)}
+            onToggle={() => toggle(cycle.vehicleId)}
+            onRecordCash={() => setPaymentVehicleId(cycle.vehicleId)}
+          />
+        ))}
+      </ul>
 
-      {bulkDialogVehicle ? (
-        <BulkStockEntryDialog
-          open
-          dbConnected={payload.dbConnected}
-          vehicleId={bulkDialogVehicle.id}
-          vehicleName={`${bulkDialogVehicle.code} - ${bulkDialogVehicle.name}`}
-          reconciliationProducts={payload.reconciliationProducts}
-          onClose={() => setBulkDialogVehicleId(null)}
-        />
-      ) : null}
-
-      {paymentDialogCycle ? (
-        <CashSalePaymentDialog
-          open
-          dbConnected={payload.dbConnected}
-          cycle={paymentDialogCycle}
-          onClose={() => setPaymentDialogVehicleId(null)}
-        />
+      {paymentCycle ? (
+        <CashSalePaymentDialog open dbConnected={payload.dbConnected} cycle={paymentCycle} onClose={() => setPaymentVehicleId(null)} />
       ) : null}
     </div>
   );

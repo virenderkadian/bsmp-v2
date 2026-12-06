@@ -139,6 +139,8 @@ export type ReconciliationProductLine = {
   leftover: string;
   rate: string;
   leftoverValue: string;
+  // Whether anything has been saved for this product, and whether its return is still to come.
+  stockSaved: boolean;
 };
 
 export type ReconciliationRoute = {
@@ -168,6 +170,7 @@ export type ReconciliationCycle = {
   hasEveningEntry: boolean;
   hasMorningEntry: boolean;
   hasStockEntry: boolean;
+  // Something went out and its return has not been entered, so there is no cash sale yet.
   products: ReconciliationProductLine[];
   cashSaleAmount: string;
   paymentsReceived: string;
@@ -378,6 +381,7 @@ export async function getReconciliationPayload(input?: { cycleDate?: string }): 
           leftover: leftover.toFixed(3),
           rate: rate.toFixed(2),
           leftoverValue: leftoverValue.toFixed(2),
+          stockSaved: Boolean(stock),
         };
       });
 
@@ -426,7 +430,8 @@ export type CashReportPayload = {
   days: Array<{
     date: string;
     stockRecorded: boolean;
-    deposited: string;
+    // Stock went out but its return is not entered; stockRecorded is false for such a day.
+      deposited: string;
     pending: string;
     products: Array<{
       productId: string;
@@ -696,5 +701,65 @@ export async function getVehicleCashReportPayload(input?: {
       ...empty,
       error: error instanceof Error ? error.message : "Unable to load the cash report.",
     };
+  }
+}
+
+export type StockRangePayload = {
+  dbConnected: boolean;
+  vehicles: Array<{ id: string; code: string; name: string }>;
+  products: Array<{ id: string; name: string; unit: string }>;
+  vehicleId: string;
+  from: string;
+  to: string;
+  // Saved figures only: a figure that is absent has not been entered.
+  saved: Array<{ date: string; productId: string; given: string; returned: string }>;
+  error?: string;
+};
+
+// One vehicle's saved stock over a few days, for catching up on the ones that were missed.
+export async function getStockRangePayload(input: { vehicleId?: string; from?: string; to?: string; cycleDate?: string }): Promise<StockRangePayload> {
+  const valid = (value?: string) => (value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null);
+  const to = valid(input.to) ?? valid(input.cycleDate) ?? toDateInput(new Date());
+  let from = valid(input.from) ?? addDays(to, -3);
+  // A month at most: the sheet is typed by hand.
+  if (from > to) from = to;
+  if (from < addDays(to, -30)) from = addDays(to, -30);
+  const empty: StockRangePayload = { dbConnected: false, vehicles: [], products: [], vehicleId: input.vehicleId ?? "", from, to, saved: [] };
+
+  try {
+    const cityId = await getCurrentCityId();
+    const [vehicles, products] = await withDbTimeout(
+      Promise.all([
+        prisma.vehicle.findMany({ where: { cityId, isActive: true }, orderBy: { code: "asc" }, select: { id: true, code: true, name: true } }),
+        prisma.product.findMany({ where: { cityId, isActive: true, includeInReconciliation: true }, orderBy: { displayOrder: "asc" }, select: { id: true, name: true, unit: true } }),
+      ]),
+      "Stock range request",
+    );
+    const vehicleId = vehicles.find((vehicle) => vehicle.id === input.vehicleId)?.id ?? vehicles[0]?.id ?? "";
+    const rows = vehicleId
+      ? await withDbTimeout(
+          prisma.vehicleCycleStock.findMany({
+            where: { vehicleId, cycleDate: { gte: new Date(from), lte: new Date(to) } },
+            select: { productId: true, cycleDate: true, givenQty: true, returnedQty: true },
+          }),
+          "Stock range request",
+        )
+      : [];
+    return {
+      dbConnected: true,
+      vehicles,
+      products,
+      vehicleId,
+      from,
+      to,
+      saved: rows.map((row) => ({
+        date: toDateInput(row.cycleDate),
+        productId: row.productId,
+        given: String(Number(row.givenQty)),
+        returned: String(Number(row.returnedQty)),
+      })),
+    };
+  } catch (error) {
+    return { ...empty, error: error instanceof Error ? error.message : "Unable to load vehicle stock." };
   }
 }

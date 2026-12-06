@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useEffect, useState } from "react";
 import {
   cancelCashSalePayment,
-  recordCashSalePayment,
   updateCashSalePayment,
 } from "@/app/reconciliation/actions";
+import { CashSalePaymentDialog } from "@/app/reconciliation/cash-sale-payment-dialog";
+import { addDays, shortDate } from "@/app/reconciliation/shared";
 import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
 import { Dialog } from "@/components/admin/dialog";
 import { EmptyState } from "@/components/admin/empty-state";
@@ -15,6 +17,7 @@ import { KeyboardForm } from "@/components/admin/keyboard-form";
 import { SelectInput } from "@/components/admin/select-input";
 import { StatusBadge } from "@/components/admin/status-badge";
 import { Toast } from "@/components/admin/toast";
+import { todayInIndia } from "@/lib/dashboard-date";
 import type { CashReportPayload } from "@/lib/reconciliation";
 import { formatMoney as money, formatQty as qty } from "@/lib/reconciliation-format";
 import { cn } from "@/lib/utils";
@@ -43,6 +46,7 @@ function statusTone(status: string) {
 }
 
 const initialState = { status: "idle" as const };
+const textButton = "text-sm font-medium text-accent underline-offset-2 hover:underline";
 
 // What a vehicle sold for cash over a range, and what its driver still owes.
 //
@@ -53,11 +57,10 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
   const [depositDate, setDepositDate] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
-  const [state, formAction, pending] = useActionState(recordCashSalePayment, initialState);
   const [editState, editAction, editPending] = useActionState(updateCashSalePayment, initialState);
   const [cancelState, cancelAction, cancelPending] = useActionState(cancelCashSalePayment, initialState);
   const { navigate, setBusy } = useLoadingBar();
-  const busy = pending || editPending || cancelPending;
+  const busy = editPending || cancelPending;
 
   // A save is a wait too, so the bar covers it as well as navigation. The
   // button keeps its own spinner: the bar says the page is working, the
@@ -68,14 +71,13 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
 
   // Close whichever dialog just succeeded. Keyed on the message so a second
   // save of the same kind is handled again rather than swallowed.
-  const successKey = [state, editState, cancelState]
+  const successKey = [editState, cancelState]
     .map((entry) => (entry.status === "success" ? entry.message : ""))
     .join("|");
   const [handledSuccessKey, setHandledSuccessKey] = useState(successKey);
 
   if (successKey !== handledSuccessKey) {
     setHandledSuccessKey(successKey);
-    setDepositDate(null);
     setEditingId(null);
     setCancellingId(null);
   }
@@ -91,9 +93,10 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
   const productName = (id: string) =>
     payload.products.find((product) => product.id === id)?.name ?? id;
   const owed = Number(payload.totals.owed);
+  const depositDay = payload.days.find((day) => day.date === depositDate);
   const editing = payload.deposits.find((deposit) => deposit.id === editingId);
   const cancelling = payload.deposits.find((deposit) => deposit.id === cancellingId);
-  const successMessage = [state, editState, cancelState].find(
+  const successMessage = [editState, cancelState].find(
     (entry) => entry.status === "success" && entry.message,
   )?.message;
 
@@ -125,7 +128,7 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
             value: vehicle.id,
             label: `${vehicle.code} - ${vehicle.name}`,
           }))}
-          className="h-10 w-64 rounded-md bg-surface text-sm"
+          className="h-10 w-64 max-w-full rounded-md bg-surface text-sm"
         />
         <label className="flex flex-col gap-1.5">
           <span className="text-xs font-medium text-text-secondary">From</span>
@@ -147,168 +150,126 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
         </label>
       </form>
 
+      <div className="flex flex-wrap gap-2">
+        {[
+          ["7 days", addDays(todayInIndia(), -6)],
+          ["30 days", addDays(todayInIndia(), -29)],
+          ["This month", `${todayInIndia().slice(0, 7)}-01`],
+        ].map(([label, from]) => (
+          <SecondaryButton
+            key={label}
+            type="button"
+            aria-pressed={payload.from === from && payload.to === todayInIndia()}
+            onClick={() => navigate(`/reconciliation?${new URLSearchParams({ tab: "cash-report", vehicleId: payload.selectedVehicleId, from, to: todayInIndia() })}`)}
+            className="h-8 aria-pressed:border-accent aria-pressed:text-accent-soft-text"
+          >
+            {label}
+          </SecondaryButton>
+        ))}
+      </div>
+
+      {/* The point of the page: what is still to be collected. */}
+      <header className="flex flex-col gap-1">
+        <p className="text-xs text-text-secondary">{shortDate(payload.from)} to {shortDate(payload.to)}</p>
+        <h2 className={cn("text-3xl font-semibold tabular-nums", owed > 0 ? "text-status-danger-text" : "text-text-primary")}>
+          {owed > 0 ? `Driver owes ${money(payload.totals.owed)}` : owed < 0 ? `${money(-owed)} handed in extra` : "Nothing owed"}
+        </h2>
+        <p className="text-sm tabular-nums text-text-secondary">
+          Cash sale {money(payload.totals.totalCash)} − handed in {money(payload.totals.totalDeposited)}
+        </p>
+      </header>
+
       {/* Says what the figures are built from. During migration a range can be
           only partly recorded, and a total that does not say so invites being
           read as complete. */}
       {payload.totals.daysMissingStock > 0 ? (
-        <p className="rounded-md border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm text-amber-900">
+        <p className="rounded-md bg-status-warning-bg px-4 py-3 text-sm text-text-primary">
           <strong className="font-semibold">
-            {payload.totals.daysRecorded} of{" "}
-            {payload.totals.daysRecorded + payload.totals.daysMissingStock} days have stock
-            recorded.
+            {payload.totals.daysRecorded} of {payload.totals.daysRecorded + payload.totals.daysMissingStock} days have stock recorded.
           </strong>{" "}
-          The rest are listed below with their deliveries, but cannot be priced — there is no
-          loaded quantity to measure a cash sale against, so they stay out of the totals.
+          The rest cannot be priced, so they stay out of the cash sale.
         </p>
       ) : null}
 
-      <div className="grid gap-3 md:grid-cols-3">
-        {payload.totals.products.map((product) => (
-          <section key={product.productId} className="rounded-lg border border-surface-border bg-surface p-4">
-            <h3 className="text-sm font-semibold text-text-primary">{productName(product.productId)}</h3>
-            <dl className="mt-3 space-y-1.5 text-sm">
-              <div className="flex justify-between gap-3">
-                <dt className="text-text-secondary">Taken</dt>
-                <dd className="tabular-nums text-text-primary">{qty(product.taken)}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-text-secondary">Distributed</dt>
-                <dd className="tabular-nums text-text-primary">{qty(product.distributed)}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-text-secondary">Returned</dt>
-                <dd className="tabular-nums text-text-primary">{qty(product.returned)}</dd>
-              </div>
-              <div className="flex justify-between gap-3 border-t border-surface-border pt-1.5">
-                <dt className="text-text-secondary">Cash milk</dt>
-                <dd className="font-semibold tabular-nums text-text-primary">{qty(product.cashQty)}</dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-text-secondary">Cash amount</dt>
-                <dd className="font-semibold tabular-nums text-text-primary">{money(product.cashAmount)}</dd>
-              </div>
-            </dl>
-          </section>
-        ))}
-      </div>
+      <section className="overflow-x-auto rounded-lg border border-surface-border bg-surface">
+        <table className="w-full min-w-[560px] text-sm tabular-nums">
+          <thead className="text-xs text-text-secondary">
+            <tr>
+              <th className="px-4 py-3 text-left font-medium">Day</th>
+              <th className="px-4 py-3 text-right font-medium">Cash sale</th>
+              <th className="px-4 py-3 text-right font-medium">Handed in</th>
+              <th className="px-4 py-3 text-right font-medium">Still owed</th>
+              <th aria-label="Action" className="px-4 py-3" />
+            </tr>
+          </thead>
+          <tbody>
+            {[...payload.days].reverse().map((day) => {
+              const sale = day.products.reduce((sum, product) => sum + Number(product.cashAmount), 0);
+              const pendingAmount = Number(day.pending);
+              return (
+                <tr key={day.date} className="border-t border-surface-border">
+                  <td className="px-4 py-3 font-medium text-text-primary">{shortDate(day.date)}</td>
+                  <td className="px-4 py-3 text-right text-text-primary">{day.stockRecorded ? money(sale) : "–"}</td>
+                  <td className="px-4 py-3 text-right text-text-primary">{Number(day.deposited) > 0 ? money(day.deposited) : "–"}</td>
+                  <td className={cn("px-4 py-3 text-right font-semibold", day.stockRecorded && pendingAmount > 0 ? "text-status-danger-text" : "text-text-primary")}>
+                    {day.stockRecorded ? money(day.pending) : "–"}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    {day.stockRecorded ? (
+                      pendingAmount > 0 ? (
+                        <button type="button" onClick={() => setDepositDate(day.date)} className={textButton}>Record cash</button>
+                      ) : (
+                        <StatusBadge tone="success">Settled</StatusBadge>
+                      )
+                    ) : (
+                      <span className="inline-flex flex-wrap items-center justify-end gap-3">
+                        <StatusBadge tone="warning">Stock not recorded</StatusBadge>
+                        <Link href={`/reconciliation?cycleDate=${day.date}&view=entry&step=given&vehicle=${payload.selectedVehicleId}`} prefetch={false} className={textButton}>
+                          Add
+                        </Link>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </section>
 
-      <div className="grid gap-3 md:grid-cols-3">
-        <section className="rounded-lg border border-surface-border bg-surface p-4">
-          <p className="text-xs uppercase tracking-wide text-text-secondary">Total cash</p>
-          <p className="mt-1 text-2xl font-bold tabular-nums text-text-primary">
-            {money(payload.totals.totalCash)}
-          </p>
-        </section>
-        <section className="rounded-lg border border-surface-border bg-surface p-4">
-          <p className="text-xs uppercase tracking-wide text-text-secondary">Total deposited</p>
-          <p className="mt-1 text-2xl font-bold tabular-nums text-status-success-text">
-            {money(payload.totals.totalDeposited)}
-          </p>
-        </section>
-        {/* The point of the page: what is still to be collected. */}
-        <section className="rounded-lg border border-surface-border bg-surface p-4">
-          <p className="text-xs uppercase tracking-wide text-text-secondary">Driver owes</p>
-          <p
-            className={cn(
-              "mt-1 text-2xl font-bold tabular-nums",
-              owed > 0 ? "text-rose-700" : "text-status-success-text",
-            )}
-          >
-            {money(payload.totals.owed)}
-          </p>
-        </section>
-      </div>
-
-      <section className="overflow-hidden rounded-xl border border-surface-border bg-surface shadow-sm">
-        <h2 className="border-b border-surface-border px-4 py-3 text-sm font-semibold text-text-primary">
-          Day by day
-        </h2>
+      <details className="rounded-lg border border-surface-border bg-surface">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-text-primary">By product</summary>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[880px] text-sm">
-            <thead className="bg-surface-muted text-xs uppercase tracking-wide text-text-secondary">
+          <table className="w-full min-w-[560px] text-sm tabular-nums">
+            <thead className="text-xs text-text-secondary">
               <tr>
-                <th className="px-4 py-2.5 text-left font-semibold">Date</th>
-                <th className="px-4 py-2.5 text-left font-semibold">Product</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Taken</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Distributed</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Returned</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Cash milk</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Cash amt</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Deposited</th>
-                <th className="px-4 py-2.5 text-right font-semibold">Pending</th>
+                {["Product", "Taken", "Delivered", "Returned", "Cash sale", "Value"].map((heading, index) => (
+                  <th key={heading} className={cn("px-4 py-2 font-medium", index ? "text-right" : "text-left")}>{heading}</th>
+                ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-surface-border">
-              {payload.days.map((day) =>
-                day.stockRecorded ? (
-                  day.products.map((product, index) => (
-                    <tr key={day.date + product.productId}>
-                      <td className="px-4 py-2 font-medium text-text-primary">
-                        {index === 0 ? day.date : ""}
-                      </td>
-                      <td className="px-4 py-2 text-text-secondary">{productName(product.productId)}</td>
-                      <td className="px-4 py-2 text-right tabular-nums">{qty(product.given)}</td>
-                      <td className="px-4 py-2 text-right tabular-nums">{qty(product.delivered)}</td>
-                      <td className="px-4 py-2 text-right tabular-nums">{qty(product.returned)}</td>
-                      <td
-                        className={cn(
-                          "px-4 py-2 text-right tabular-nums",
-                          Number(product.cashQty) < 0 ? "font-semibold text-amber-700" : "",
-                        )}
-                        title={
-                          Number(product.cashQty) < 0
-                            ? "More was delivered than loaded — worth checking the entry"
-                            : undefined
-                        }
-                      >
-                        {qty(product.cashQty)}
-                      </td>
-                      <td className="px-4 py-2 text-right tabular-nums">{money(product.cashAmount)}</td>
-                      <td className="px-4 py-2 text-right tabular-nums text-status-success-text">
-                        {index === 0 && Number(day.deposited) > 0 ? money(day.deposited) : ""}
-                      </td>
-                      <td className="px-4 py-2 text-right font-semibold tabular-nums text-rose-700">
-                        {index === 0 ? money(day.pending) : ""}
-                      </td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr key={day.date} className="bg-surface-muted/40">
-                    <td className="px-4 py-2 font-medium text-text-primary">{day.date}</td>
-                    <td className="px-4 py-2" colSpan={6}>
-                      <StatusBadge tone="warning">Stock not recorded</StatusBadge>{" "}
-                      <span className="text-text-secondary">
-                        {day.products.some((product) => Number(product.delivered) > 0)
-                          ? "Deliveries happened but nothing was loaded on record, so this day cannot be priced."
-                          : "No deliveries recorded either."}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2 text-right tabular-nums text-status-success-text">
-                      {Number(day.deposited) > 0 ? money(day.deposited) : ""}
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setDepositDate(day.date)}
-                        className="text-xs font-semibold text-accent underline underline-offset-2"
-                      >
-                        Add deposit
-                      </button>
-                    </td>
-                  </tr>
-                ),
-              )}
+            <tbody>
+              {payload.totals.products.map((product) => (
+                <tr key={product.productId} className="border-t border-surface-border">
+                  <td className="px-4 py-2 font-medium text-text-primary">{productName(product.productId)}</td>
+                  <td className="px-4 py-2 text-right">{qty(product.taken)}</td>
+                  <td className="px-4 py-2 text-right">{qty(product.distributed)}</td>
+                  <td className="px-4 py-2 text-right">{qty(product.returned)}</td>
+                  <td className="px-4 py-2 text-right font-semibold">{qty(product.cashQty)}</td>
+                  <td className="px-4 py-2 text-right font-semibold">{money(product.cashAmount)}</td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
-      </section>
+      </details>
 
       {/* Every deposit in the range, so a wrong figure can be found and put
           right. Cancelled rows stay visible: the trail should show that money
           was recorded and then withdrawn, not that it never existed. */}
-      <section className="overflow-hidden rounded-xl border border-surface-border bg-surface shadow-sm">
-        <div className="flex items-center justify-between gap-3 border-b border-surface-border px-4 py-3">
-          <h2 className="text-sm font-semibold text-text-primary">Deposits</h2>
+      <details className="rounded-lg border border-surface-border bg-surface">
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold text-text-primary">Deposits ({payload.deposits.length})</summary>
+        <div className="flex justify-end border-t border-surface-border px-4 py-3">
           <SecondaryButton
             type="button"
             onClick={() => setDepositDate(payload.to)}
@@ -324,14 +285,14 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] text-sm">
-              <thead className="bg-surface-muted text-xs uppercase tracking-wide text-text-secondary">
+              <thead className="bg-surface-muted text-xs text-text-secondary">
                 <tr>
-                  <th className="px-4 py-2.5 text-left font-semibold">Collected on</th>
-                  <th className="px-4 py-2.5 text-right font-semibold">Amount</th>
-                  <th className="px-4 py-2.5 text-left font-semibold">Mode</th>
-                  <th className="px-4 py-2.5 text-left font-semibold">Reference</th>
-                  <th className="px-4 py-2.5 text-left font-semibold">Status</th>
-                  <th className="px-4 py-2.5 text-right font-semibold">Actions</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Collected on</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Amount</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Mode</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Reference</th>
+                  <th className="px-4 py-2.5 text-left font-medium">Status</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-surface-border">
@@ -366,7 +327,7 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
                           <button
                             type="button"
                             onClick={() => setCancellingId(deposit.id)}
-                            className="text-xs font-semibold text-rose-700 underline underline-offset-2"
+                            className="text-xs font-semibold text-status-danger-text underline underline-offset-2"
                           >
                             Cancel
                           </button>
@@ -379,61 +340,25 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
             </table>
           </div>
         )}
-      </section>
+      </details>
 
-      <Dialog
-        open={depositDate !== null}
-        onClose={() => setDepositDate(null)}
-        title="Record a deposit"
-        description="Money handed in by the driver, recorded against the day it was collected."
-        footer={null}
-      >
-        <KeyboardForm action={formAction} className="space-y-4">
-          <input type="hidden" name="vehicleId" value={payload.selectedVehicleId} readOnly />
-          <input type="hidden" name="cycleDate" value={depositDate ?? ""} readOnly />
-          <input type="hidden" name="paymentDate" value={depositDate ?? ""} readOnly />
-          <div className="grid gap-4 md:grid-cols-2">
-            <FormInput label="Amount" name="amount" type="number" step="0.01" autoFocus placeholder="0.00" />
-            <SelectInput
-              label="Mode"
-              name="mode"
-              defaultValue="CASH"
-              options={[
-                { value: "CASH", label: "Cash" },
-                { value: "UPI", label: "UPI" },
-                { value: "BANK_TRANSFER", label: "Bank transfer" },
-                { value: "CHEQUE", label: "Cheque" },
-              ]}
-              className="h-10 rounded-md bg-surface text-sm"
-            />
-            <SelectInput
-              label="Status"
-              name="status"
-              defaultValue="VERIFIED"
-              options={[
-                { value: "VERIFIED", label: "Verified" },
-                { value: "PENDING", label: "Pending" },
-              ]}
-              className="h-10 rounded-md bg-surface text-sm"
-            />
-            <FormInput label="Reference" name="referenceNo" placeholder="Optional" />
-          </div>
-          <p className="text-xs text-text-secondary">
-            Collected on {depositDate}. Only verified deposits reduce what the driver owes.
-          </p>
-          {state.status === "error" && state.message ? (
-            <p className="text-sm text-rose-700">{state.message}</p>
-          ) : null}
-          <div className="flex justify-end gap-3 border-t border-surface-border pt-4">
-            <SecondaryButton type="button" onClick={() => setDepositDate(null)}>
-              Cancel
-            </SecondaryButton>
-            <PrimaryButton type="submit" disabled={busy}>
-              {pending ? "Saving..." : "Record deposit"}
-            </PrimaryButton>
-          </div>
-        </KeyboardForm>
-      </Dialog>
+      {depositDay ? (
+        <CashSalePaymentDialog
+          key={depositDay.date}
+          open
+          dbConnected={payload.dbConnected}
+          receivedOn={depositDay.date}
+          cycle={{
+            vehicleId: payload.selectedVehicleId,
+            vehicleName: payload.vehicles.find((vehicle) => vehicle.id === payload.selectedVehicleId)?.name ?? "vehicle",
+            cycleDate: depositDay.date,
+            cashSaleAmount: String(depositDay.products.reduce((sum, product) => sum + Number(product.cashAmount), 0)),
+            paymentsReceived: depositDay.deposited,
+            balance: depositDay.stockRecorded ? depositDay.pending : "0",
+          }}
+          onClose={() => setDepositDate(null)}
+        />
+      ) : null}
 
       <Dialog
         open={editing !== undefined}
@@ -495,7 +420,7 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
               owes.
             </p>
             {editState.status === "error" && editState.message ? (
-              <p className="text-sm text-rose-700">{editState.message}</p>
+              <p className="text-sm text-status-danger-text">{editState.message}</p>
             ) : null}
             <div className="flex justify-end gap-3 border-t border-surface-border pt-4">
               <SecondaryButton type="button" onClick={() => setEditingId(null)}>
@@ -527,7 +452,7 @@ export function CashReportScreen({ payload }: { payload: CashReportPayload }) {
               What the driver owes will go up by this amount.
             </p>
             {cancelState.status === "error" && cancelState.message ? (
-              <p className="text-sm text-rose-700">{cancelState.message}</p>
+              <p className="text-sm text-status-danger-text">{cancelState.message}</p>
             ) : null}
             <div className="flex justify-end gap-3 border-t border-surface-border pt-4">
               <SecondaryButton type="button" onClick={() => setCancellingId(null)}>

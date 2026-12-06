@@ -1,8 +1,9 @@
 import { getCurrentCityId } from "@/lib/current-city";
 import { resolveDashboardDate } from "@/lib/dashboard-date";
 import { getOutstandingCustomers, type OutstandingCustomer } from "@/lib/dashboard-outstanding";
-import { getReconciliationPayload, type ReconciliationCycle } from "@/lib/reconciliation";
+import { getReconciliationPayload } from "@/lib/reconciliation";
 import { withDbTimeout } from "@/lib/db-timeout";
+import { isCycleReconciled } from "@/lib/stock-entry-math";
 import { prisma } from "@/lib/prisma";
 
 function getMonthBounds(date: Date) {
@@ -118,12 +119,6 @@ export type DashboardPayload = {
   vehicleBalances: VehicleBalanceRow[];
   error?: string;
 };
-
-// A shift with no route behind it has nothing to wait for.
-function isReconciled(cycle: ReconciliationCycle) {
-  const routes = [...cycle.eveningRoutes, ...cycle.morningRoutes];
-  return cycle.hasStockEntry && routes.length > 0 && routes.every((route) => route.hasEntry);
-}
 
 function fallbackPayload(today: string, error?: string): DashboardPayload {
   return {
@@ -302,7 +297,7 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
     const cycles = reconciliationToday.cycles.filter(
       (cycle) => cycle.eveningRoutes.length + cycle.morningRoutes.length > 0 || cycle.hasStockEntry,
     );
-    const reconciledCycles = cycles.filter(isReconciled);
+    const reconciledCycles = cycles.filter(isCycleReconciled);
 
     const vehicleCashSaleSummary: VehicleCashSaleRow[] = reconciledCycles
       .filter((cycle) => cycle.products.some((product) => Number(product.leftover) !== 0))
@@ -431,7 +426,7 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
         cashSale: cycle.cashSaleAmount,
         received: cycle.paymentsReceived,
         balance: cycle.balance,
-        reconciled: isReconciled(cycle),
+        reconciled: isCycleReconciled(cycle),
         hasStock: cycle.hasStockEntry,
       })),
     };

@@ -1,9 +1,15 @@
 import { test, expect } from "@playwright/test";
+import { RECON_V2_COOKIE } from "../../src/lib/feature-flags";
 import { TEST_PRODUCT_ID, TEST_VEHICLE_ID, testPrisma } from "./fixtures";
 
 // The vehicle cash report: what a round sold for cash over a range, and what
 // the driver still owes for it.
 test.describe("Vehicle cash report", () => {
+  // The upgraded screen is opt-in per browser.
+  test.beforeEach(async ({ context, baseURL }) => {
+    await context.addCookies([{ name: RECON_V2_COOKIE, value: "1", url: baseURL! }]);
+  });
+
   const DAY_ONE = new Date("2027-01-05T00:00:00.000Z");
   const DAY_TWO = new Date("2027-01-06T00:00:00.000Z");
 
@@ -97,18 +103,19 @@ test.describe("Vehicle cash report", () => {
     // exactly.
     await expect(page.getByRole("combobox", { name: "Vehicle", exact: true })).toBeVisible();
 
-    await page.getByRole("button", { name: "Cycle", exact: true }).click();
+    await page.getByRole("button", { name: "Day", exact: true }).click();
     // The cycle date control belongs to the cycle tab, and comes back with it.
     await expect(page.getByRole("button", { name: "Next day" })).toBeVisible();
   });
 
   test("records a deposit and reduces what the driver owes", async ({ page }) => {
     await openReport(page);
+    await page.getByText(/^Deposits \(/).click();
     await page.getByRole("button", { name: "Record a deposit" }).click();
 
     const dialog = page.getByRole("dialog");
     await dialog.locator('input[name="amount"]').fill("400");
-    await dialog.getByRole("button", { name: "Record deposit" }).click();
+    await dialog.getByRole("button", { name: "Record ₹400" }).click();
 
     await expect
       .poll(
@@ -141,6 +148,7 @@ test.describe("Vehicle cash report", () => {
     });
 
     await openReport(page);
+    await page.getByText(/^Deposits \(/).click();
     await page
       .getByRole("row", { name: /EDIT-ME/ })
       .getByRole("button", { name: "Edit" })
@@ -198,8 +206,8 @@ test.describe("Vehicle cash report", () => {
     });
 
     await openReport(page);
-    const depositedTotal = () =>
-      page.locator("section", { hasText: "Total deposited" }).last().locator("p").last().innerText();
+    await page.getByText(/^Deposits \(/).click();
+    const depositedTotal = async () => (await page.getByText(/^Cash sale .* handed in /).innerText()).split("handed in")[1];
     const before = Number((await depositedTotal()).replace(/[^0-9.]/g, ""));
 
     await page

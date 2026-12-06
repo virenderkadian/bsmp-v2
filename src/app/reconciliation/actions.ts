@@ -6,6 +6,9 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentCityId } from "@/lib/current-city";
 import { logAudit } from "@/lib/audit";
+import { todayInIndia } from "@/lib/dashboard-date";
+import { validDay } from "@/lib/driver-stock-rules";
+import { MAX_STOCK_QUANTITY, rateForNewStock } from "@/lib/stock-entry-math";
 
 export type ActionState = {
   status: "idle" | "success" | "error";
@@ -14,6 +17,23 @@ export type ActionState = {
 
 const idleState: ActionState = { status: "idle" };
 
+const quantitySchema = z.number().min(0, "A quantity cannot be negative.").max(MAX_STOCK_QUANTITY, "Quantity is too large.");
+
+const stockCellSchema = z
+  .object({
+    vehicleId: z.string().uuid("Vehicle is required."),
+    cycleDate: z.string().refine(validDay, "A valid date is required."),
+    productId: z.string().uuid("Product is required."),
+    given: quantitySchema.optional(),
+    returned: quantitySchema.optional(),
+  })
+  .refine((cell) => cell.given !== undefined || cell.returned !== undefined, "Nothing to save.");
+
+const stockCellsSchema = z.array(stockCellSchema).min(1, "Nothing to save.").max(1500, "Too many figures at once.");
+
+export type StockCell = z.infer<typeof stockCellSchema>;
+
+// The classic screen's forms. Kept as they were while that screen stays the default.
 const stockEntrySchema = z.object({
   cycleDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "A valid date is required."),
   productId: z.string().trim().min(1, "Product is required."),
@@ -66,6 +86,106 @@ async function runAction(action: () => Promise<void>, successMessage: string): P
   } catch (error) {
     return { status: "error", message: getErrorMessage(error) };
   }
+}
+
+// The vehicle id arrives from the browser, so it is checked against the city before any write.
+async function requireCityVehicles(cityId: string, vehicleIds: string[]) {
+  const unique = [...new Set(vehicleIds)];
+  const found = await prisma.vehicle.findMany({ where: { cityId, id: { in: unique } }, select: { id: true, name: true } });
+  if (found.length !== unique.length) {
+    throw new Error("That vehicle was not found in this city.");
+  }
+  return new Map(found.map((vehicle) => [vehicle.id, vehicle.name]));
+}
+
+// Every stock screen saves through here, and sends only the figures that were typed. A figure that
+// is not sent is left exactly as it is, and a saved day keeps the rate it was saved with.
+export async function saveStockCells(cells: StockCell[]): Promise<ActionState> {
+  const parsed = stockCellsSchema.safeParse(cells);
+
+  if (!parsed.success) {
+    return { status: "error", message: parsed.error.issues[0]?.message };
+  }
+
+  return runAction(async () => {
+    const cityId = await getCurrentCityId();
+    const names = await requireCityVehicles(cityId, parsed.data.map((cell) => cell.vehicleId));
+    const productIds = [...new Set(parsed.data.map((cell) => cell.productId))];
+    const products = new Map(
+      (
+        await prisma.product.findMany({
+          where: { cityId, includeInReconciliation: true, id: { in: productIds } },
+          select: { id: true, defaultRate: true },
+        })
+      ).map((product) => [product.id, Number(product.defaultRate)]),
+    );
+    if (products.size !== productIds.length) {
+      throw new Error("A product is no longer part of reconciliation. Please reload.");
+    }
+    const today = todayInIndia();
+
+    await prisma.$transaction(
+      async (tx) => {
+        const changes: Array<Record<string, unknown>> = [];
+        for (const cell of parsed.data) {
+          const cycleDate = new Date(`${cell.cycleDate}T00:00:00.000Z`);
+          const where = { vehicleId_productId_cycleDate: { vehicleId: cell.vehicleId, productId: cell.productId, cycleDate } };
+          const before = await tx.vehicleCycleStock.findUnique({ where, select: { givenQty: true, returnedQty: true } });
+
+          if (before) {
+            await tx.vehicleCycleStock.update({
+              where,
+              data: {
+                ...(cell.given === undefined ? {} : { givenQty: cell.given }),
+                ...(cell.returned === undefined ? {} : { returnedQty: cell.returned }),
+              },
+            });
+          } else {
+            const earlier =
+              cell.cycleDate < today
+                ? await tx.vehicleCycleStock.findFirst({
+                    where: { productId: cell.productId, vehicle: { cityId }, cycleDate: { lt: cycleDate }, rateSnapshot: { not: null } },
+                    orderBy: { cycleDate: "desc" },
+                    select: { cycleDate: true, rateSnapshot: true },
+                  })
+                : null;
+            await tx.vehicleCycleStock.create({
+              data: {
+                vehicleId: cell.vehicleId,
+                productId: cell.productId,
+                cycleDate,
+                givenQty: cell.given ?? 0,
+                returnedQty: cell.returned ?? 0,
+                rateSnapshot: rateForNewStock({
+                  cycleDate: cell.cycleDate,
+                  today,
+                  currentRate: products.get(cell.productId)!,
+                  earlier: earlier ? { cycleDate: earlier.cycleDate.toISOString().slice(0, 10), rate: Number(earlier.rateSnapshot) } : null,
+                }),
+              },
+            });
+          }
+          changes.push({
+            ...cell,
+            before: before ? { given: String(before.givenQty), returned: String(before.returnedQty) } : null,
+          });
+        }
+
+        for (const [vehicleId, name] of names) {
+          const own = changes.filter((change) => change.vehicleId === vehicleId);
+          await logAudit(tx, {
+            cityId,
+            entityType: "VehicleCycleStock",
+            entityId: vehicleId,
+            action: "SAVE",
+            summary: `Saved ${own.length} vehicle stock figure${own.length === 1 ? "" : "s"} for ${name}.`,
+            after: { vehicleId, entries: own },
+          });
+        }
+      },
+      { timeout: 60_000 },
+    );
+  }, "Vehicle stock saved.");
 }
 
 function parseEntries(entriesJson: string) {
@@ -176,6 +296,7 @@ export async function recordCashSalePayment(
 
   return runAction(async () => {
     const cityId = await getCurrentCityId();
+    await requireCityVehicles(cityId, [parsed.data.vehicleId]);
     const payment = await prisma.vehicleCashSalePayment.create({
       data: {
         vehicleId: parsed.data.vehicleId,

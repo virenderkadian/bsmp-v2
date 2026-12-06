@@ -1,11 +1,22 @@
 "use client";
 
+import { useState } from "react";
 import { useTheme } from "@/components/theme-provider";
+import { RECON_V2_COOKIE } from "@/lib/feature-flags";
 import { THEMES } from "@/lib/theme";
 import { cn } from "@/lib/utils";
 
 export function AppearancePanel() {
   const { theme, setTheme } = useTheme();
+  const [reconV2, setReconV2] = useState(
+    () => typeof document !== "undefined" && document.cookie.split("; ").includes(`${RECON_V2_COOKIE}=1`),
+  );
+
+  const toggleReconV2 = () => {
+    const next = !reconV2;
+    document.cookie = `${RECON_V2_COOKIE}=${next ? "1" : ""}; path=/; max-age=${next ? 60 * 60 * 24 * 365 : 0}; samesite=lax`;
+    setReconV2(next);
+  };
 
   return (
     <section className="space-y-4">
@@ -76,6 +87,20 @@ export function AppearancePanel() {
             </button>
           );
         })}
+      </div>
+
+      <div className="border-t border-surface-border pt-4">
+        <h2 className="text-lg font-semibold text-text-primary">Reconciliation</h2>
+        <label className="mt-3 flex cursor-pointer items-start gap-3">
+          <input type="checkbox" checked={reconV2} onChange={toggleReconV2} className="mt-1 h-4 w-4 accent-accent" />
+          <span>
+            <span className="block text-sm font-medium text-text-primary">Use the upgraded Reconciliation screen</span>
+            <span className="mt-0.5 block text-xs text-text-secondary">
+              Click a figure to change it, one stock sheet, fast entry and a missed-days form. Saved to this browser/device
+              only. Untick it to go back to the current screen.
+            </span>
+          </span>
+        </label>
       </div>
     </section>
   );
