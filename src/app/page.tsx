@@ -7,6 +7,9 @@ import { LoadingBarProvider } from "@/components/admin/loading-bar";
 import { getCurrentUser } from "@/lib/current-user";
 import { getDashboardPayload } from "@/lib/dashboard";
 import { resolveDashboardDate, todayInIndia } from "@/lib/dashboard-date";
+import { getCurrentCityId } from "@/lib/current-city";
+import { getDeliveryStatus } from "@/lib/notifications/delivery-updates";
+import { summarizeDeliveryMessages } from "@/lib/notifications/delivery-status";
 import { isNotificationsEnabled } from "@/lib/notifications/config";
 import { getSalesTrends } from "@/lib/sales-trends";
 import { parsePeriod } from "@/lib/sales-trends-math";
@@ -27,6 +30,10 @@ export default async function Home({ searchParams }: { searchParams?: Promise<Pa
 
   const [dashboard, currentUser] = await Promise.all([getDashboardPayload({ date: params?.date }), getCurrentUser()]);
   const canRemind = isNotificationsEnabled() && (currentUser?.role === "ADMIN" || currentUser?.role === "SUPERADMIN");
+  // Admin-only and best-effort: a failure here must never take the dashboard down.
+  const deliveryMessages = canRemind && dashboard.dbConnected
+    ? await getDeliveryStatus(await getCurrentCityId(), dashboard.today).then((result) => summarizeDeliveryMessages(result.rows)).catch(() => null)
+    : null;
   const isToday = dashboard.today === todayInIndia();
   const heading = new Date(`${dashboard.today}T00:00:00.000Z`).toLocaleDateString("en-IN", {
     weekday: "long",
@@ -49,7 +56,7 @@ export default async function Home({ searchParams }: { searchParams?: Promise<Pa
             <h2 className="text-xl font-semibold text-text-primary">{heading}</h2>
             {dashboard.dbConnected ? (
               <p className="mt-1 text-sm tabular-nums text-text-secondary">
-                {dashboard.routesEnteredToday} of {dashboard.totalActiveRoutes} routes entered · {toSettle}{" "}
+                {dashboard.customersOnRoutes.toLocaleString("en-IN")} active customers · {dashboard.routesEnteredToday} of {dashboard.totalActiveRoutes} routes entered · {toSettle}{" "}
                 {toSettle === 1 ? "vehicle" : "vehicles"} still to settle · {formatMoney(dashboard.paymentsCollectedToday)} collected
               </p>
             ) : null}
@@ -60,7 +67,7 @@ export default async function Home({ searchParams }: { searchParams?: Promise<Pa
         <ViewSwitch view="day" date={date} />
 
         {/* Without data there is nothing to report, least of all that nothing needs attention. */}
-        {dashboard.dbConnected ? <DashboardDay key={dashboard.today} payload={dashboard} canRemind={canRemind} /> : null}
+        {dashboard.dbConnected ? <DashboardDay key={dashboard.today} payload={dashboard} canRemind={canRemind} deliveryMessages={deliveryMessages} /> : null}
       </div>
     </LoadingBarProvider>
   );

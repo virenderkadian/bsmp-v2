@@ -4,13 +4,14 @@ import { useState } from "react";
 import { ConsentPanel } from "@/app/whatsapp/consent-panel";
 import { OutboxPanel } from "@/app/whatsapp/outbox-panel";
 import { SendPanel } from "@/app/whatsapp/send-panel";
+import { TodayPanel } from "@/app/whatsapp/today-panel";
 import { TemplatesPanel } from "@/app/whatsapp/templates-panel";
 import { MasterTabs } from "@/components/admin/master-tabs";
 import type { ConsentCustomer, ConsentSummary } from "@/lib/notifications/consent";
 import type { NoticeProduct } from "@/lib/notifications/notices";
 import type { BatchProgress, FailedMessage, OutboxCounts, PendingMessage, SendableMonth } from "@/lib/notifications/outbox";
 
-type WhatsAppTab = "send" | "outbox" | "consent" | "templates";
+type WhatsAppTab = "send" | "today" | "outbox" | "consent" | "templates";
 
 export function WhatsAppTabs({
   canSend,
@@ -24,6 +25,8 @@ export function WhatsAppTabs({
   consentSummary,
   consentCustomers,
   initialSend,
+  initialTab,
+  initialDay,
 }: {
   canSend: boolean;
   months: SendableMonth[];
@@ -38,8 +41,10 @@ export function WhatsAppTabs({
   consentCustomers: ConsentCustomer[];
   // The message type another screen asked to start on.
   initialSend?: string;
+  initialTab?: "today";
+  initialDay?: string;
 }) {
-  const [activeTab, setActiveTab] = useState<WhatsAppTab>("send");
+  const [activeTab, setActiveTab] = useState<WhatsAppTab>(initialTab ?? "send");
 
   return (
     <>
@@ -47,6 +52,7 @@ export function WhatsAppTabs({
         activeValue={activeTab}
         tabs={[
           { value: "send", label: "Send" },
+          { value: "today", label: "Today" },
           // Still waiting to leave: "is it still going?" is asked more often than the Outbox is opened.
           { value: "outbox", label: "Outbox", count: counts.waiting },
           { value: "consent", label: "Consent", count: consentSummary.optedIn },
@@ -59,6 +65,7 @@ export function WhatsAppTabs({
       <div className={activeTab === "send" ? undefined : "hidden"}>
         <SendPanel initialKind={initialSend} canSend={canSend} months={months} consentSummary={consentSummary} products={products} wording={wording} />
       </div>
+      {activeTab === "today" ? <TodayPanel canSend={canSend} initialDay={initialDay} /> : null}
       {activeTab === "outbox" ? (
         <OutboxPanel canSend={canSend} batches={batches} failed={failed} waiting={waiting} counts={counts} />
       ) : null}

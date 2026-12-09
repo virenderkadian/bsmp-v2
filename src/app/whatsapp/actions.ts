@@ -5,7 +5,8 @@ import { z } from "zod";
 import { getCurrentCityId } from "@/lib/current-city";
 import { getCurrentUser } from "@/lib/current-user";
 import { bulkOptIn, bulkOptInUpdates, planUpdatesOptIn, setCustomerConsent, setCustomerMobile, setUpdatesConsent, type UpdatesKind } from "@/lib/notifications/consent";
-import { enqueueDeliveryUpdates, planDeliveryUpdates, readableDay } from "@/lib/notifications/delivery-updates";
+import { enqueueDeliveryUpdates, getDeliveryStatus, planDeliveryUpdates, readableDay } from "@/lib/notifications/delivery-updates";
+import type { DeliveryStatusRow } from "@/lib/notifications/delivery-status";
 import { enqueueNotice, isNoticeTemplate, planNoticeAudience } from "@/lib/notifications/notices";
 import { enqueuePaymentUpdates, modeLabel, planPaymentUpdates } from "@/lib/notifications/payment-updates";
 import { enqueuePaymentReminders, planPaymentReminders } from "@/lib/notifications/reminders";
@@ -505,6 +506,22 @@ export async function previewDeliveryUpdatesAction(day: string): Promise<Deliver
     };
   } catch (error) {
     return { status: "error", message: error instanceof Error ? error.message : "Unable to prepare delivery updates." };
+  }
+}
+
+export type DeliveryBoardState =
+  | { status: "error"; message: string }
+  | { status: "ready"; rows: DeliveryStatusRow[]; missingRoutes: string[]; loadedAt: string };
+
+// The day's board: everyone delivered, and whether their message has gone.
+export async function deliveryBoardAction(day: string): Promise<DeliveryBoardState> {
+  try {
+    await requireSendPermission();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return { status: "error", message: "Choose a valid date." };
+    const { rows, missingRoutes } = await getDeliveryStatus(await getCurrentCityId(), day);
+    return { status: "ready", rows, missingRoutes, loadedAt: new Date().toISOString() };
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : "Unable to load the day's deliveries." };
   }
 }
 

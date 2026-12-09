@@ -7,6 +7,7 @@ import { assertNotificationsEnabled } from "@/lib/notifications/config";
 import { normalizeIndianMobile } from "@/lib/notifications/phone";
 import { buildDeliveredItemsText, MAX_NOTICE_TEXT, type DeliveredItem } from "@/lib/notifications/zoepact-templates";
 import { prisma } from "@/lib/prisma";
+import { deliveryDedupeKey, stateFromOutbox, type DeliveryStatusRow } from "@/lib/notifications/delivery-status";
 
 // "Your delivery is completed": what a customer received on a day, with the price of each
 // line and the day's total. The office picks the date and then the customers, so nothing
@@ -38,6 +39,8 @@ export type DeliveryAudience = {
   tooLong: number;
   // Customers who had a delivery that day at all (before any of the above).
   delivered: number;
+  // The customers left out above, with why, so the day's board can still list them.
+  excluded: Array<Omit<DeliveryCandidate, "recipient" | "itemsText"> & { reason: string }>;
 };
 
 function isDay(value: string): boolean {
@@ -86,7 +89,7 @@ export async function planDeliveryUpdates(cityId: string, day: string): Promise<
   );
 
   if (totals.length === 0) {
-    return { candidates: [], noConsent: 0, noDeliveryOptIn: 0, noNumber: 0, tooLong: 0, delivered: 0 };
+    return { candidates: [], noConsent: 0, noDeliveryOptIn: 0, noNumber: 0, tooLong: 0, delivered: 0, excluded: [] };
   }
 
   const customerIds = [...new Set(totals.map((row) => row.customerId))];
@@ -135,23 +138,41 @@ export async function planDeliveryUpdates(cityId: string, day: string): Promise<
   let noDeliveryOptIn = 0;
   let noNumber = 0;
   let tooLong = 0;
+  const excluded: DeliveryAudience["excluded"] = [];
 
   for (const customer of customers) {
     const lines = linesOf.get(customer.id);
     if (!lines || lines.length === 0) continue;
 
+    const where = routeById.get(routeOf.get(customer.id) ?? "");
+    const leave = (reason: string) =>
+      excluded.push({
+        customerId: customer.id,
+        customerCode: customer.code,
+        customerName: customer.name,
+        routeId: where?.id ?? "",
+        routeLabel: where ? `${where.code} - ${where.name}` : "",
+        vehicleId: where?.vehicle.id ?? "",
+        vehicleLabel: where ? `${where.vehicle.code} - ${where.vehicle.name}` : "",
+        amount: Math.round(lines.reduce((sum, line) => sum + line.amount, 0) * 100) / 100,
+        reason,
+      });
+
     if (!customer.whatsappOptInAt) {
       noConsent += 1;
+      leave("No WhatsApp consent");
       continue;
     }
     // Delivery updates are a separate opt-in: general WhatsApp consent is not enough.
     if (!customer.deliveryUpdatesOptInAt) {
       noDeliveryOptIn += 1;
+      leave("Not opted in to delivery updates");
       continue;
     }
     const phone = normalizeIndianMobile(customer.mobile);
     if (!phone.ok) {
       noNumber += 1;
+      leave("No usable mobile number");
       continue;
     }
 
@@ -159,6 +180,7 @@ export async function planDeliveryUpdates(cityId: string, day: string): Promise<
     // A template value has a length limit; a customer with an unusually long list is left out and counted.
     if (itemsText.length > MAX_NOTICE_TEXT) {
       tooLong += 1;
+      leave("Too many products for one message");
       continue;
     }
 
@@ -177,7 +199,72 @@ export async function planDeliveryUpdates(cityId: string, day: string): Promise<
     });
   }
 
-  return { candidates, noConsent, noDeliveryOptIn, noNumber, tooLong, delivered: linesOf.size };
+  return { candidates, noConsent, noDeliveryOptIn, noNumber, tooLong, delivered: linesOf.size, excluded };
+}
+
+function deliveryKey(day: string, customerId: string): string {
+  return deliveryDedupeKey(day, createHash("sha256").update(customerId).digest("hex").slice(0, 12));
+}
+
+// Everyone delivered on `day`, with whether their message has been queued or sent. The
+// outbox is read by the same one-per-day key the queue uses, so "sent" here always means
+// exactly what the duplicate guard sees.
+export async function getDeliveryStatus(cityId: string, day: string) {
+  const audience = await planDeliveryUpdates(cityId, day);
+  const keys = audience.candidates.map((candidate) => deliveryKey(day, candidate.customerId));
+  const sent =
+    keys.length === 0
+      ? []
+      : await withDbTimeout(
+          prisma.notificationOutbox.findMany({
+            where: { template: "delivery_completed_v1", dedupeKey: { in: keys }, customerId: { in: audience.candidates.map((candidate) => candidate.customerId) } },
+            select: { customerId: true, status: true },
+          }),
+          "Loading delivery message status",
+          20_000,
+        );
+  const statusOf = new Map(sent.map((row) => [row.customerId, row.status]));
+
+  const rows: DeliveryStatusRow[] = [
+    ...audience.candidates.map((candidate) => ({
+      customerId: candidate.customerId,
+      code: candidate.customerCode,
+      name: candidate.customerName,
+      routeId: candidate.routeId,
+      routeLabel: candidate.routeLabel,
+      vehicleId: candidate.vehicleId,
+      vehicleLabel: candidate.vehicleLabel,
+      amount: candidate.amount,
+      state: stateFromOutbox(statusOf.get(candidate.customerId)),
+      reason: "",
+    })),
+    ...audience.excluded.map((row) => ({
+      customerId: row.customerId,
+      code: row.customerCode,
+      name: row.customerName,
+      routeId: row.routeId,
+      routeLabel: row.routeLabel,
+      vehicleId: row.vehicleId,
+      vehicleLabel: row.vehicleLabel,
+      amount: row.amount,
+      state: "CANNOT" as const,
+      reason: row.reason,
+    })),
+  ];
+
+  // Active routes with no entry saved for the day: a customer on one of them (a morning
+  // and an evening route) would get a message missing that milk if sent now.
+  const [routes, entered] = await withDbTimeout(
+    Promise.all([
+      prisma.route.findMany({ where: { cityId, isActive: true }, select: { id: true, code: true, name: true }, orderBy: { code: "asc" } }),
+      prisma.dailyRouteEntry.findMany({ where: { entryDate: new Date(`${day}T00:00:00.000Z`), route: { cityId } }, select: { routeId: true } }),
+    ]),
+    "Loading route entries",
+    20_000,
+  );
+  const enteredIds = new Set(entered.map((entry) => entry.routeId));
+  const missingRoutes = routes.filter((route) => !enteredIds.has(route.id)).map((route) => `${route.code} - ${route.name}`);
+  return { rows, sample: audience.candidates[0] ?? null, missingRoutes };
 }
 
 export type DeliveryEnqueueResult = { batchId: string; queued: number; alreadyQueued: number };
@@ -207,7 +294,7 @@ export async function enqueueDeliveryUpdates(input: {
     // The figures are stored as they were when queued, so the message says exactly what
     // the office saw and ticked even if an entry is corrected later.
     variables: { date, itemsText: candidate.itemsText, amount: candidate.amount.toFixed(2) } as Prisma.InputJsonValue,
-    dedupeKey: `delivered:${input.day}:${createHash("sha256").update(candidate.customerId).digest("hex").slice(0, 12)}`,
+    dedupeKey: deliveryKey(input.day, candidate.customerId),
     batchId,
   }));
 

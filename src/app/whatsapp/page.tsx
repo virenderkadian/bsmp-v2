@@ -15,7 +15,7 @@ import { getFailedMessages, getOutboxCounts, getPendingMessages, getRecentBatche
 // a send button on each screen that produces messages, which scatters an
 // outward-facing capability across the app and makes "what did we send, and to
 // whom" a question with no single place to ask it.
-export default async function WhatsAppPage({ searchParams }: { searchParams?: Promise<{ send?: string }> }) {
+export default async function WhatsAppPage({ searchParams }: { searchParams?: Promise<{ send?: string; tab?: string; date?: string }> }) {
   if (!isNotificationsEnabled()) {
     return (
       <EmptyState message="WhatsApp messaging is not enabled on this environment. Set NOTIFICATIONS_ENABLED and NOTIFICATIONS_AGENT_SECRET to turn it on." />
@@ -51,11 +51,15 @@ export default async function WhatsAppPage({ searchParams }: { searchParams?: Pr
     getOutboxCounts(cityId),
   ]);
 
+  const query = await searchParams;
+
   return (
     <>
     <SenderStatusNote status={senderStatus} />
     <WhatsAppTabs
-      initialSend={(await searchParams)?.send}
+      initialSend={query?.send}
+      initialTab={query?.tab === "today" ? "today" : undefined}
+      initialDay={query?.date && /^\d{4}-\d{2}-\d{2}$/.test(query.date) ? query.date : undefined}
       canSend={canSend}
       months={months}
       batches={batches}

@@ -8,7 +8,8 @@ import { DashboardVehicles } from "@/app/dashboard-vehicles";
 import { formatMoney } from "@/app/format-money";
 import { OutstandingDialog } from "@/app/outstanding-dialog";
 import type { DashboardPayload } from "@/lib/dashboard";
-import { attentionItems, buildVehicleRows, cashPosition, owedByRoute, sameRoutesAverage, trendDays } from "@/lib/dashboard-view";
+import type { DeliveryMessageSummary } from "@/lib/notifications/delivery-status";
+import { attentionItems, type AttentionItem, buildVehicleRows, cashPosition, owedByRoute, sameRoutesAverage, trendDays } from "@/lib/dashboard-view";
 import { cn } from "@/lib/utils";
 
 type Open = { kind: "delivered" | "cashSale" | "cashPosition" } | { kind: "owed"; routeId?: string } | null;
@@ -55,14 +56,26 @@ function ProgressRow({ title, figure, note, done, href, onClick }: { title: stri
   );
 }
 
-export function DashboardDay({ payload, canRemind }: { payload: DashboardPayload; canRemind: boolean }) {
+export function DashboardDay({ payload, canRemind, deliveryMessages }: { payload: DashboardPayload; canRemind: boolean; deliveryMessages: DeliveryMessageSummary | null }) {
   const [open, setOpen] = useState<Open>(null);
   const close = () => setOpen(null);
   const date = payload.today;
 
   const rows = buildVehicleRows(payload);
   const cash = cashPosition(rows);
-  const attention = attentionItems(payload, rows, formatMoney);
+  const attention: AttentionItem[] = [...attentionItems(payload, rows, formatMoney)];
+  if (deliveryMessages && (deliveryMessages.notSent > 0 || deliveryMessages.failed > 0)) {
+    const { notSent, failed, vehicles } = deliveryMessages;
+    attention.push({
+      key: "delivery-messages",
+      tone: failed > 0 ? "danger" : "warning",
+      figure: String(notSent + failed),
+      title: notSent + failed === 1 ? "delivery message not sent" : "delivery messages not sent",
+      detail: [failed > 0 ? `${failed} failed` : "", ...vehicles.map((vehicle) => `${vehicle.label} ${vehicle.notSent}`)].filter(Boolean).join(" · "),
+      action: "Open Today",
+      href: `/whatsapp?tab=today&date=${payload.today}`,
+    });
+  }
   const owed = owedByRoute(payload.outstandingCustomers);
   const trend = trendDays(payload.routeDayTotals, date);
   const usual = sameRoutesAverage(payload.routeDayTotals, date);

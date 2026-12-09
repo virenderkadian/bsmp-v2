@@ -25,6 +25,7 @@ import { SearchInput } from "@/components/admin/search-input";
 import { SelectInput } from "@/components/admin/select-input";
 import { StatusBadge } from "@/components/admin/status-badge";
 import { SummaryStatBar } from "@/components/admin/summary-stat-bar";
+import { cn } from "@/lib/utils";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import type { PaymentRecord, PaymentRouteOption, PaymentsPayload } from "@/lib/payments";
 
@@ -517,6 +518,7 @@ export function PaymentScreen({ payload }: PaymentScreenProps) {
     setDialogMode("edit");
   };
 
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const closeDialog = () => {
     setDialogMode(null);
     setSelectedPaymentId(null);
@@ -535,7 +537,7 @@ export function PaymentScreen({ payload }: PaymentScreenProps) {
               { key: "cancelled", label: "Cancelled", value: formatMoney(payload.totals.cancelled), tone: "danger" },
             ]}
           />
-          <div className="flex items-center gap-2 lg:shrink-0">
+          <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
             {/* The only way in. One-off entry used to live here as a dialog,
                 but it asked for a customer, a route and an amount with no
                 indication of what was actually owed — the collections sheet
@@ -558,13 +560,17 @@ export function PaymentScreen({ payload }: PaymentScreenProps) {
         </div>
 
         <div className="flex flex-col gap-3 xl:flex-row xl:flex-wrap xl:items-center xl:justify-between">
-          <div className="grid w-full gap-3 md:grid-cols-[minmax(280px,1fr)_180px_170px] xl:max-w-6xl xl:grid-cols-[minmax(280px,1fr)_200px_150px_160px_140px_140px]">
+          <div className="grid w-full grid-cols-1 gap-3 md:grid-cols-[minmax(280px,1fr)_180px_170px] xl:max-w-6xl xl:grid-cols-[minmax(280px,1fr)_200px_150px_160px_140px_140px]">
             <SearchInput
               name="search"
               placeholder="Search customer, route, reference"
               value={searchInput}
               onChange={(event) => setSearchInput(event.target.value)}
             />
+            <SecondaryButton type="button" className="h-10 md:hidden" aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)}>
+              {filtersOpen ? "Hide filters" : hasActiveFilters ? "Filters (on)" : "Filters"}
+            </SecondaryButton>
+            <div className={cn("grid-cols-1 gap-3 md:contents", filtersOpen ? "grid" : "hidden")}>
             <SelectInput
               value={urlRouteId}
               onChange={(event) => updateParams({ routeId: event.target.value })}
@@ -605,6 +611,7 @@ export function PaymentScreen({ payload }: PaymentScreenProps) {
               className="h-10 rounded-md border border-surface-border-strong bg-surface px-3 text-sm text-text-primary outline-none transition focus:border-accent"
               aria-label="To date"
             />
+            </div>
           </div>
           <div className="flex items-center gap-3">
             <span className="whitespace-nowrap text-sm text-text-secondary">
@@ -620,6 +627,40 @@ export function PaymentScreen({ payload }: PaymentScreenProps) {
         </div>
 
         <section>
+          <div className="space-y-2 md:hidden">
+            {payload.payments.length === 0 ? <p className="rounded-md border border-surface-border bg-surface p-4 text-sm text-text-secondary">No payments match the selected filters</p> : null}
+            {payload.payments.map((payment) => (
+              <article key={payment.id} className="rounded-lg border border-surface-border bg-surface p-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-semibold text-text-primary">
+                      <HighlightMatch text={payment.customerName} query={urlSearch} />
+                    </p>
+                    <p className="text-xs text-text-muted">
+                      <HighlightMatch text={payment.customerCode} query={urlSearch} />
+                      {payment.customerArea ? ` · ${payment.customerArea}` : ""}
+                    </p>
+                  </div>
+                  <p className="shrink-0 text-base font-semibold tabular-nums text-text-primary">{formatMoney(payment.amount)}</p>
+                </div>
+                <p className="mt-1 text-sm text-text-secondary">
+                  {routeLabel(payment.routeCode, payment.routeName)}
+                  {payment.routeShift ? ` · ${payment.routeShift === "MORNING" ? "Morning" : "Evening"}` : ""}
+                </p>
+                <p className="text-sm text-text-secondary">
+                  {formatDate(payment.paymentDate)} · {modeLabel(payment.mode, payload.modes)}
+                  {payment.referenceNo || payment.notes ? ` · ${payment.referenceNo || payment.notes}` : ""}
+                </p>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <PaymentStatusButton payment={payment} statuses={payload.statuses} />
+                  <IconButton type="button" onClick={() => openEditDialog(payment.id)} aria-label="Edit payment" title="Edit payment">
+                    <PencilSquareIcon className="h-[18px] w-[18px]" />
+                  </IconButton>
+                </div>
+              </article>
+            ))}
+          </div>
+          <div className="hidden md:block">
           <DataTable
             columns={[
               { key: "customer", label: "Customer" },
@@ -691,6 +732,7 @@ export function PaymentScreen({ payload }: PaymentScreenProps) {
             rowClassName="align-middle hover:bg-surface-muted/60"
             cellClassName="px-5 py-2.5"
           />
+          </div>
 
           <Pagination
             page={payload.page}

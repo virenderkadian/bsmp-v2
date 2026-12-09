@@ -16,6 +16,7 @@ import {
   type PaymentActionState,
 } from "@/app/payments/actions";
 import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
+import { useIsPhone } from "@/lib/use-is-phone";
 import { DataTable } from "@/components/admin/data-table";
 import { EmptyState } from "@/components/admin/empty-state";
 import { IconButton } from "@/components/admin/icon-button";
@@ -164,7 +165,7 @@ function VehicleRoundToolbar({
     <div className="space-y-2">
       <form
         action="/payments/bulk-entry"
-        className="grid gap-3 lg:grid-cols-[minmax(220px,1.2fr)_140px_160px_160px_140px_140px_auto] lg:items-end"
+        className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(220px,1.2fr)_140px_160px_160px_140px_140px_auto] lg:items-end"
       >
         {/* Vehicle, not route. One vehicle runs a morning and an evening
             round; a customer on both is billed on only one of them, so a
@@ -322,7 +323,7 @@ function AddCustomerBar({
   };
 
   return (
-    <div className="sticky top-[65px] z-20 -mx-4 space-y-2 border-b border-surface-border bg-app-bg/95 px-4 py-3 backdrop-blur transition-colors duration-200 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
+    <div className="z-20 md:sticky md:top-[65px] -mx-4 space-y-2 border-b border-surface-border bg-app-bg/95 px-4 py-3 backdrop-blur transition-colors duration-200 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-8">
       <div className="flex flex-wrap items-center gap-3">
         <h2 className="text-base font-semibold text-text-primary">Payment entry sheet</h2>
         <StatusChip tone="neutral">{routeCustomerCount} route customers</StatusChip>
@@ -334,7 +335,7 @@ function AddCustomerBar({
         ) : null}
       </div>
 
-      <div className="grid gap-3 xl:grid-cols-[minmax(320px,1fr)_160px_auto] xl:items-start">
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(320px,1fr)_160px_auto] xl:items-start">
         <div className="relative">
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium text-text-secondary">Customer</span>
@@ -577,6 +578,7 @@ export function BulkPaymentEntryScreen({ payload }: { payload: BulkPaymentPayloa
       .slice(0, 12);
   }, [payload.offRoundCustomers, query]);
 
+  const isPhone = useIsPhone();
   const tableRows = useMemo(() => {
     return draftRows
       .map((row) => ({
@@ -899,6 +901,78 @@ export function BulkPaymentEntryScreen({ payload }: { payload: BulkPaymentPayloa
         ) : null}
 
         <section className="space-y-3">
+          {isPhone ? (
+            <div className="space-y-2">
+              {tableRows.length === 0 ? <EmptyState message="No payment rows added yet. Search a customer above and press Enter." /> : null}
+              {tableRows.map(({ row, customer }, index) => {
+                const invalidAmount = getPositiveAmount(row.amount) <= 0;
+                const balanceAfter = Number(customer.pendingAmount) - getPositiveAmount(row.amount);
+                return (
+                  <article
+                    key={customer.customerId}
+                    id={`bulk-payment-row-${customer.customerId}`}
+                    className={cn("rounded-lg border border-surface-border bg-surface p-3", highlightedCustomerId === customer.customerId && "bg-accent-soft")}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold uppercase leading-5 text-text-primary">
+                          <span className="mr-1.5 text-text-secondary">{index + 1}.</span>
+                          {customer.customerName}
+                        </p>
+                        <p className="mt-0.5 text-xs font-medium uppercase text-text-secondary">{formatCustomerMeta(customer) || "-"}</p>
+                        <span
+                          className={cn(
+                            "mt-1 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em]",
+                            customer.offRound ? "bg-status-warning-bg text-status-warning-text" : "bg-surface-muted text-text-secondary",
+                          )}
+                        >
+                          {customer.offRound ? "Off round" : `${customer.routeCode} · ${customer.shift === "MORNING" ? "Morning" : "Evening"}`}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 gap-1">
+                        <IconButton type="button" disabled={pending} aria-label={`View bill for ${customer.customerName}`} title="View bill" onClick={() => openBillView(customer)}>
+                          <EyeIcon className="h-5 w-5" />
+                        </IconButton>
+                        <IconButton type="button" tone="danger" disabled={pending} aria-label={`Remove ${customer.customerName}`} title="Remove draft row" onClick={() => removeDraftRow(row.customerId)}>
+                          <XIcon className="h-5 w-5" />
+                        </IconButton>
+                      </div>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-3 text-sm">
+                      <div>
+                        <p className="text-xs text-text-secondary">Pending</p>
+                        <p className="font-semibold tabular-nums text-text-primary">{formatMoney(customer.pendingAmount)}</p>
+                        <p className={cn("text-[10px] font-semibold uppercase tracking-[0.08em]", customer.source === "BILL" ? "text-text-muted" : "text-status-warning-text")}>
+                          {customer.source === "BILL" ? "Bill" : "Estimate"}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-xs text-text-secondary">Balance after</p>
+                        <p className={cn("font-semibold tabular-nums", balanceAfter <= 0 ? "text-status-success-text" : "text-text-primary")}>{formatMoney(balanceAfter)}</p>
+                      </div>
+                    </div>
+                    <label className="mt-2 block">
+                      <span className="mb-1 block text-xs font-medium text-text-secondary">Amount received</span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.01"
+                        value={row.amount}
+                        onChange={(event) => updateDraftAmount(row.customerId, event.target.value)}
+                        disabled={pending}
+                        className={cn(
+                          "h-11 w-full rounded-md border bg-surface px-3 text-right text-base font-semibold text-text-primary outline-none transition focus:border-accent disabled:opacity-60",
+                          invalidAmount ? "border-rose-300" : "border-surface-border-strong",
+                        )}
+                        aria-label={`Payment amount for ${customer.customerName}`}
+                      />
+                    </label>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
           <DataTable
             columns={[
               { key: "sr", label: "Sr", className: "w-12" },
@@ -1017,6 +1091,7 @@ export function BulkPaymentEntryScreen({ payload }: { payload: BulkPaymentPayloa
             rowClassName="align-middle hover:bg-surface-muted/70"
             cellClassName="px-5 py-3"
           />
+          )}
         </section>
       </section>
 

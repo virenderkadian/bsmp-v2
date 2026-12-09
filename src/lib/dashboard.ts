@@ -72,6 +72,8 @@ export type DashboardPayload = {
   // Today's operations
   routesEnteredToday: number;
   totalActiveRoutes: number;
+  // Customers on at least one route's sequence in the month being viewed.
+  customersOnRoutes: number;
   deliveredQuantityToday: string;
   deliveredValueToday: string;
   vehiclesReconciledToday: number;
@@ -126,6 +128,7 @@ function fallbackPayload(today: string, error?: string): DashboardPayload {
     today,
     routesEnteredToday: 0,
     totalActiveRoutes: 0,
+    customersOnRoutes: 0,
     deliveredQuantityToday: "0.000",
     deliveredValueToday: "0.00",
     vehiclesReconciledToday: 0,
@@ -249,6 +252,14 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       "Dashboard request",
     );
 
+    // Counted in SQL: a customer on both a morning and an evening route is one customer.
+    const [{ count: customersOnRoutes }] = await prisma.$queryRaw<Array<{ count: number }>>`
+      SELECT COUNT(DISTINCT s."customerId")::int AS count
+      FROM "MonthlyRouteCustomerSequence" s
+      JOIN "Route" r ON r.id = s."routeId"
+      WHERE r."cityId" = ${cityId}::uuid AND s."sequenceMonth" = ${monthStart}::date AND s."status" = 'ACTIVE'
+    `;
+
     const routesEnteredToday = new Set(todaysEntries.map((entry) => entry.routeId)).size;
 
     let deliveredQuantityToday = 0;
@@ -371,6 +382,7 @@ export async function getDashboardPayload(input?: { date?: string }): Promise<Da
       today,
       routesEnteredToday,
       totalActiveRoutes: routes.length,
+      customersOnRoutes,
       deliveredQuantityToday: deliveredQuantityToday.toFixed(3),
       deliveredValueToday: deliveredValueToday.toFixed(2),
       vehiclesReconciledToday: reconciledCycles.length,
