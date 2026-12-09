@@ -342,6 +342,23 @@ describe("driver sheet previous-month bill (dev DB)", () => {
     expect(sheet!.customers.find((entry) => entry.customerId === customerId)?.previousBill).toBeNull();
   });
 
+  it("takes off a payment the office recorded after the bill was generated", async () => {
+    await setBill("GENERATED", 450);
+    const payment = await rawPrisma.payment.create({
+      data: { customerId, routeId, amount: 200, paymentDate: new Date(), mode: "CASH", status: "VERIFIED" },
+    });
+    try {
+      const sheet = await getDriverSheet(vehicleId, cityId, routeId, sheetDate);
+      expect(sheet!.customers.find((entry) => entry.customerId === customerId)?.previousBill?.outstanding).toBe("250");
+
+      await rawPrisma.payment.update({ where: { id: payment.id }, data: { amount: 450 } });
+      const settled = await getDriverSheet(vehicleId, cityId, routeId, sheetDate);
+      expect(settled!.customers.find((entry) => entry.customerId === customerId)?.previousBill).toBeNull();
+    } finally {
+      await rawPrisma.payment.delete({ where: { id: payment.id } });
+    }
+  });
+
   it("reads the recent-order suggestion intact, not scrambled with the previous-month bill", async () => {
     // Regression guard: the bill query sits in the same Promise.all as the
     // delivery-history query, and getting that order wrong silently swapped the

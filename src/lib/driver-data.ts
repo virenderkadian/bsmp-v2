@@ -1,4 +1,5 @@
-import { customersOwing } from "@/lib/customer-dues";
+import { getLedgerForCustomers } from "@/lib/bill-ledger";
+import { customersOwing, outstandingOnBill } from "@/lib/customer-dues";
 import { loadDues } from "@/lib/dues-data";
 import { prisma } from "@/lib/prisma";
 import { updateRecentOrderCache } from "@/lib/daily-entry-guard";
@@ -184,7 +185,7 @@ export async function getDriverSheet(
         status: "GENERATED",
         closingBalance: { gt: 0 },
       },
-      select: { id: true, customerId: true, closingBalance: true },
+      select: { id: true, customerId: true, routeId: true, paymentAmount: true, closingBalance: true },
     }),
     // The same most-recent-non-zero-quantity cache the web Daily Entry and
     // Monthly Deliveries screens' own "Fill usual" reads (see
@@ -204,7 +205,25 @@ export async function getDriverSheet(
   ]);
 
   const lineByCustomer = new Map((route.entries[0]?.lines ?? []).map((line) => [line.customerId, line]));
-  const previousBillByCustomer = new Map(previousBills.map((bill) => [bill.customerId, bill]));
+  // What is still owed on each of those bills: the same rule as the dues screen, so a payment the
+  // office recorded after the bill was generated is taken off rather than shown as still due.
+  const dueLedger = await getLedgerForCustomers(prisma, cityId, previousBills.map((bill) => bill.customerId));
+  const previousBillByCustomer = new Map<string, { id: string; outstanding: number }>();
+  for (const bill of previousBills) {
+    const outstanding = outstandingOnBill(
+      {
+        billId: bill.id,
+        customerId: bill.customerId,
+        routeId: bill.routeId,
+        month: previousMonth.toISOString().slice(0, 7),
+        status: "GENERATED",
+        paymentAmount: Number(bill.paymentAmount),
+        closingBalance: Number(bill.closingBalance),
+      },
+      dueLedger.get(bill.customerId),
+    );
+    if (outstanding > 0) previousBillByCustomer.set(bill.customerId, { id: bill.id, outstanding });
+  }
   const previousMonthLabel = previousMonth.toISOString().slice(0, 7);
 
   // Per customer+product: is this part of their usual order (pre-fill it) or
@@ -266,7 +285,7 @@ export async function getDriverSheet(
       previousBill: (() => {
         const bill = previousBillByCustomer.get(seq.customerId);
         return bill
-          ? { billId: bill.id, month: previousMonthLabel, outstanding: String(bill.closingBalance) }
+          ? { billId: bill.id, month: previousMonthLabel, outstanding: String(bill.outstanding) }
           : null;
       })(),
     };

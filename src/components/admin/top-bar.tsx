@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { AccessibleCity } from "@/app/layout";
@@ -105,7 +105,10 @@ function MetricPill() {
 
 function CitySwitcher({ cities, activeCityId }: { cities: AccessibleCity[]; activeCityId: string | null }) {
   const router = useRouter();
-  const [pending, setPending] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [refreshing, startRefresh] = useTransition();
+  const [targetId, setTargetId] = useState<string | null>(null);
+  const busy = saving || refreshing;
 
   if (cities.length === 0) {
     return null;
@@ -119,25 +122,46 @@ function CitySwitcher({ cities, activeCityId }: { cities: AccessibleCity[]; acti
     );
   }
 
+  const targetName = cities.find((city) => city.id === targetId)?.name;
+
   return (
-    <select
-      value={activeCityId ?? ""}
-      disabled={pending}
-      onChange={async (event) => {
-        setPending(true);
-        await setActiveCity(event.target.value);
-        router.refresh();
-        setPending(false);
-      }}
-      className="h-10 rounded-lg border border-surface-border-strong bg-surface px-3 text-sm text-text-primary outline-none transition focus:border-accent"
-      aria-label="Switch city"
-    >
-      {cities.map((city) => (
-        <option key={city.id} value={city.id}>
-          {city.name}
-        </option>
-      ))}
-    </select>
+    <>
+      <select
+        value={targetId ?? activeCityId ?? ""}
+        disabled={busy}
+        onChange={async (event) => {
+          setTargetId(event.target.value);
+          setSaving(true);
+          try {
+            await setActiveCity(event.target.value);
+            // A transition, so `refreshing` stays true until the new city's data has arrived,
+            // not just until the request was sent.
+            startRefresh(() => router.refresh());
+          } finally {
+            setSaving(false);
+          }
+        }}
+        className="h-10 rounded-lg border border-surface-border-strong bg-surface px-3 text-sm text-text-primary outline-none transition focus:border-accent"
+        aria-label="Switch city"
+      >
+        {cities.map((city) => (
+          <option key={city.id} value={city.id}>
+            {city.name}
+          </option>
+        ))}
+      </select>
+      {/* Covers the page while the other city loads, so figures from the old city are never
+          mistaken for the new one and nothing can be clicked half-way. */}
+      {busy ? (
+        <div role="status" aria-live="polite" className="fixed inset-0 z-[60] flex items-center justify-center bg-app-bg/80">
+          <div className="flex flex-col items-center gap-3 rounded-xl border border-surface-border bg-surface px-8 py-6 shadow-lg">
+            <span aria-hidden="true" className="h-8 w-8 animate-spin rounded-full border-4 border-surface-border border-t-accent motion-reduce:animate-none" />
+            <p className="text-sm font-semibold text-text-primary">Switching to {targetName ?? "the new city"}</p>
+            <p className="text-xs text-text-secondary">Loading its data...</p>
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }
 
