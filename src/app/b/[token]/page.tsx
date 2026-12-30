@@ -8,7 +8,8 @@ import { getCitySettings } from "@/lib/city-settings";
 import { setCityContext } from "@/lib/city-context";
 import { getMonthlyBillDetail } from "@/lib/monthly-bills";
 import { prisma } from "@/lib/prisma";
-import { buildUpiUri } from "@/lib/upi-qr";
+import { buildUpiUri, upiAppLinks } from "@/lib/upi-qr";
+import { UpiPayOptions } from "./upi-pay-options";
 
 // The page behind the WhatsApp "View bill" button. Public on purpose — see
 // src/lib/bill-link.ts for why the signed token is the whole access control —
@@ -91,14 +92,7 @@ export default async function PublicBillPage({ params }: { params: Promise<{ tok
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {payLink ? (
-            <a
-              href={payLink}
-              className="inline-flex h-10 items-center justify-center rounded-lg border border-accent bg-accent px-4 text-sm font-semibold text-accent-contrast hover:bg-accent-hover"
-            >
-              Pay with UPI
-            </a>
-          ) : null}
+          {payLink && bill.payeeUpiId ? <UpiPayOptions links={upiAppLinks(payLink)} upiId={bill.payeeUpiId.trim()} /> : null}
           <DownloadBillPdfButton filename={filename} />
           <PrintButton label="Print bill" />
         </div>

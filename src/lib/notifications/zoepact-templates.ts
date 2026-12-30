@@ -23,6 +23,8 @@ export type ZoepactTemplateDefinition = {
   buttons?: Array<{ type: "url"; text: string; value: string; example: string }>;
   // How many {{n}} slots the body has; render() must produce exactly this many.
   slots: number;
+  // Set on a template kept only until its successor is approved.
+  replacedBy?: string;
 };
 
 const FOOTER = "BHRAMSHAKTI MILK PRODUCT";
@@ -56,7 +58,9 @@ export const ZOEPACT_TEMPLATES = {
   },
 
   monthly_bill_link_v1: {
-    label: "Monthly bill (with View bill link)",
+    label: "Monthly bill (old)",
+    // Sent only until v2 is approved by Meta. Not reworded any more: a saved version of this one would be named ..._v2 and collide with monthly_bill_link_v2.
+    replacedBy: "monthly_bill_link_v2",
     description: "Tells a customer their month's bill is ready, with a button that opens the bill page.",
     zoepactName: "bsmp_monthly_bill_v1",
     category: "utility",
@@ -77,6 +81,33 @@ export const ZOEPACT_TEMPLATES = {
       "आपका {{2}} माह का दूध बिल तैयार है। कुल देय राशि: ₹ {{3}}",
       "---",
       "Dear {{4}}, your {{5}} milk bill is ready. Total amount due: ₹ {{6}}. Thank you.",
+    ].join("\n\n"),
+  },
+
+  monthly_bill_link_v2: {
+    label: "Monthly bill (with last date to pay)",
+    description: "Tells a customer their month's bill is ready and the last date to pay it, with a button that opens the bill page. Hindi only.",
+    zoepactName: "bsmp_monthly_bill_v2",
+    category: "utility",
+    language: "hi",
+    // The business name is in the message itself.
+    footer: "",
+    slots: 4,
+    buttons: [
+      {
+        type: "url",
+        text: "View Bill",
+        // {{1}} is the signed token; see src/lib/bill-link.ts. The customer-facing
+        // domain, which serves only bill pages (see src/proxy.ts).
+        value: "https://bill.bsmp.in/b/{{1}}",
+        example: "https://bill.bsmp.in/b/abc123",
+      },
+    ],
+    body: [
+      "नमस्कार {{1}} जी 🙏",
+      "BHRAMSHAKTI MILK PRODUCT की ओर से आपका {{2}} माह का दूध बिल तैयार है।\nकुल देय राशि: ₹{{3}}\nभुगतान की अंतिम तिथि: {{4}}",
+      "कृपया अंतिम तिथि तक भुगतान कर दें, ताकि आपकी सेवा बिना रुके चलती रहे। भुगतान के बाद screenshot इसी नंबर पर भेज दें।",
+      "धन्यवाद 🙏",
     ].join("\n\n"),
   },
 
@@ -200,6 +231,33 @@ export function monthlyBillLinkValues(params: MonthlyBillLinkParams): { variable
   return { variables: [params.customerName, hi, amount, params.customerName, en, amount], buttonToken: params.token };
 }
 
+// "2027-01-05" -> "5 जनवरी 2027"; null when it isn't a real calendar date.
+export function hindiDate(day: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const date = new Date(`${day}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== day) return null;
+  return `${date.getUTCDate()} ${monthNames(date.getUTCMonth() + 1).hi} ${date.getUTCFullYear()}`;
+}
+
+export type MonthlyBillLinkV2Params = MonthlyBillLinkParams & { year: number; dueDate: string };
+
+export function monthlyBillLinkV2Values(params: MonthlyBillLinkV2Params): { variables: string[]; buttonToken: string } {
+  return {
+    variables: [
+      params.customerName,
+      `${monthNames(params.month).hi} ${params.year}`,
+      formatMoney(params.amountDue),
+      // Empty if the date is bad: the sender refuses an empty value.
+      hindiDate(params.dueDate) ?? "",
+    ],
+    buttonToken: params.token,
+  };
+}
+
+export type MonthlyBillTemplateKey = "monthly_bill_link_v1" | "monthly_bill_link_v2";
+// Both count as "the month's bill message": a customer gets one of them per bill, never both.
+export const MONTHLY_BILL_TEMPLATE_KEYS: MonthlyBillTemplateKey[] = ["monthly_bill_link_v1", "monthly_bill_link_v2"];
+
 // What the outbox stores for each key. Validated at send time, because the
 // values come back out of a JSONB column and a row queued by an older version of
 // the app must fail loudly, not send a customer a message with "undefined" in it.
@@ -215,6 +273,15 @@ export const zoepactVariableSchemas = {
     month: z.number().int().min(1).max(12),
     amountDue: money,
     billId: z.string().uuid(),
+  }),
+  monthly_bill_link_v2: z.object({
+    customerName: z.string().min(1),
+    month: z.number().int().min(1).max(12),
+    year: z.number().int().min(2000).max(2100),
+    amountDue: money,
+    billId: z.string().uuid(),
+    // YYYY-MM-DD, put into words when the message is sent.
+    dueDate: z.string().refine((value) => hindiDate(value) !== null, "Must be a real date"),
   }),
   rate_change_notice_v1: z.object({
     effectiveDate: z.string().trim().min(1).max(40).refine(isSingleLine, "Must be a single line"),
@@ -330,6 +397,7 @@ export function deliveryNoticeValues(params: DeliveryNoticeParams): string[] {
 export const SLOT_HELP: Record<ZoepactTemplateKey, string[]> = {
   payment_reminder_hi_en_v1: ["Month, in Hindi", "Amount outstanding", "Month, in English", "Amount outstanding"],
   monthly_bill_link_v1: ["Customer name", "Month, in Hindi", "Amount due", "Customer name", "Month, in English", "Amount due"],
+  monthly_bill_link_v2: ["Customer name", "Month and year, in Hindi", "Amount due", "Last date to pay, in Hindi"],
   rate_change_notice_v1: ["Date the new rates apply from", "Products and rates, in Hindi", "Date the new rates apply from", "Products and rates, in English"],
   delivery_notice_v1: ["Date", "Message, in Hindi", "Date", "Message, in English"],
   payment_received_v1: ["Amount received", "Date received", "How it was paid, in Hindi", "Amount received", "Date received", "How it was paid, in English"],
@@ -398,10 +466,13 @@ export function validateWording(key: ZoepactTemplateKey, input: WordingInput): s
   return errors;
 }
 
-// "bsmp_payment_reminder_v1" + version 2 -> "bsmp_payment_reminder_v2".
+// "bsmp_payment_reminder_v1" + version 2 -> "bsmp_payment_reminder_v2". A template whose
+// built-in name is already _v2 continues from there (version 2 -> _v3), so a reworded
+// version never takes the built-in one's name.
 export function versionName(key: ZoepactTemplateKey, version: number): string {
-  const base = ZOEPACT_TEMPLATES[key].zoepactName.replace(/_v\d+$/, "");
-  return `${base}_v${version}`;
+  const name = ZOEPACT_TEMPLATES[key].zoepactName;
+  const builtIn = Number(/_v(\d+)$/.exec(name)?.[1] ?? 1);
+  return `${name.replace(/_v\d+$/, "")}_v${builtIn + version - 1}`;
 }
 
 // ---- Delivery completed ----

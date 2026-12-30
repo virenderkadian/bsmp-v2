@@ -68,6 +68,19 @@ describe("buildZoepactSend", () => {
     });
   });
 
+  it("builds the v2 bill with the last date to pay", () => {
+    const stored = { customerName: "Ram", month: 12, year: 2026, amountDue: "1250.5", billId: BILL, dueDate: "2027-01-05" };
+    expect(buildZoepactSend("monthly_bill_link_v2", stored, sign)).toMatchObject({
+      ok: true,
+      input: {
+        templateName: "bsmp_monthly_bill_v2",
+        variables: ["Ram", "दिसंबर 2026", "1,250.50", "5 जनवरी 2027"],
+        buttonVariables: [{ index: 0, sub_type: "url", text: "tok-3f2b" }],
+      },
+    });
+    expect(buildZoepactSend("monthly_bill_link_v2", { ...stored, dueDate: undefined }, sign)).toMatchObject({ ok: false });
+  });
+
   it("refuses unknown templates and variables that no longer fit", () => {
     expect(buildZoepactSend("monthly_bill_v1", {}, sign)).toMatchObject({ ok: false });
     expect(buildZoepactSend("payment_reminder_hi_en_v1", { month: 13, outstanding: "1" }, sign)).toMatchObject({ ok: false });

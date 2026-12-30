@@ -36,7 +36,40 @@ export async function downloadBillAsPdf(filename: string): Promise<void> {
   // 2x scale for crisp text — html2canvas's default (the CSS pixel size) is
   // noticeably soft once printed or zoomed into, the way a non-retina
   // screenshot would be.
-  const canvas = await html2canvas(target, { scale: 2, backgroundColor: "#ffffff" });
+  //
+  // On a phone the bill is laid out at the phone's width (about 390px), so a plain
+  // capture is a tall narrow strip that lands on A4 as a thin column. The capture is
+  // made from a copy laid out at an A4 page's width instead (794px is 210mm at 96dpi),
+  // so the PDF looks the same whichever device downloads it.
+  // The bill layouts have no breakpoint classes, so a hidden copy at that width measures
+  // the height the capture will have.
+  const A4_WIDTH_PX = 794;
+  const probe = target.cloneNode(true) as HTMLElement;
+  probe.style.position = "absolute";
+  probe.style.left = "-10000px";
+  probe.style.top = "0";
+  probe.style.width = `${A4_WIDTH_PX}px`;
+  probe.style.maxWidth = "none";
+  probe.style.margin = "0";
+  document.body.appendChild(probe);
+  const a4Height = Math.ceil(probe.getBoundingClientRect().height);
+  probe.remove();
+
+  const canvas = await html2canvas(target, {
+    scale: 2,
+    backgroundColor: "#ffffff",
+    windowWidth: Math.max(window.innerWidth, A4_WIDTH_PX + 48),
+    width: A4_WIDTH_PX,
+    height: a4Height,
+    onclone: (doc) => {
+      const copy = doc.querySelector<HTMLElement>(".bill-document");
+      if (copy) {
+        copy.style.width = `${A4_WIDTH_PX}px`;
+        copy.style.maxWidth = "none";
+        copy.style.margin = "0";
+      }
+    },
+  });
 
   const pdf = new jsPDF({ unit: "mm", format: "a4" });
   const pageWidth = pdf.internal.pageSize.getWidth();

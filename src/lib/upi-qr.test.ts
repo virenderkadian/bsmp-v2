@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildUpiUri } from "@/lib/upi-qr";
+import { buildUpiUri, upiAppLinks } from "@/lib/upi-qr";
 
 // The URI is what a customer's phone reads, so it is the thing worth pinning
 // down. Testing the PNG would only prove the QR library works.
@@ -8,7 +8,7 @@ describe("buildUpiUri", () => {
     expect(
       buildUpiUri("round9@bank", "BSMP Dairy", { amount: 1818, note: "BHCID0093 Sep 2026" }),
     ).toBe(
-      "upi://pay?pa=round9%40bank&pn=BSMP%20Dairy&am=1818.00&tn=BHCID0093%20Sep%202026&cu=INR",
+      "upi://pay?pa=round9@bank&pn=BSMP%20Dairy&am=1818.00&tn=BHCID0093%20Sep%202026&cu=INR",
     );
   });
 
@@ -27,7 +27,7 @@ describe("buildUpiUri", () => {
   });
 
   it("omits the note when there is none, and never sends an empty one", () => {
-    expect(buildUpiUri("s@b", "X")).toBe("upi://pay?pa=s%40b&pn=X&cu=INR");
+    expect(buildUpiUri("s@b", "X")).toBe("upi://pay?pa=s@b&pn=X&cu=INR");
     expect(buildUpiUri("s@b", "X", { note: "" })).not.toContain("tn=");
   });
 
@@ -40,7 +40,18 @@ describe("buildUpiUri", () => {
 
   it("escapes an id or name that would otherwise break the query", () => {
     expect(buildUpiUri("a&b@bank", "Dairy & Co")).toBe(
-      "upi://pay?pa=a%26b%40bank&pn=Dairy%20%26%20Co&cu=INR",
+      "upi://pay?pa=a%26b@bank&pn=Dairy%20%26%20Co&cu=INR",
     );
+  });
+
+  it("keeps the @ of the UPI id readable and drops stray spaces, since some apps reject %40", () => {
+    expect(buildUpiUri(" shop@okaxis ", "X")).toBe("upi://pay?pa=shop@okaxis&pn=X&cu=INR");
+  });
+
+  it("opens the same payment in each named app", () => {
+    const uri = buildUpiUri("shop@okaxis", "Dairy", { amount: 500 });
+    const links = upiAppLinks(uri);
+    expect(links.map((link) => link.href.split("?")[0])).toEqual(["tez://upi/pay", "phonepe://pay", "paytmmp://pay", "upi://pay"]);
+    for (const link of links) expect(link.href.split("?")[1]).toBe(uri.split("?")[1]);
   });
 });

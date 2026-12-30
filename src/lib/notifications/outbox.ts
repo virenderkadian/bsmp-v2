@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { logAudit } from "@/lib/audit";
 import { assertNotificationsEnabled } from "@/lib/notifications/config";
 import { normalizeIndianMobile } from "@/lib/notifications/phone";
+import { hindiDate, MONTHLY_BILL_TEMPLATE_KEYS, type MonthlyBillTemplateKey } from "@/lib/notifications/zoepact-templates";
 import { prisma } from "@/lib/prisma";
 import { withDbTimeout } from "@/lib/db-timeout";
 
@@ -149,29 +150,58 @@ export async function enqueueMonthlyBills(input: {
   billingMonth: Date;
   routeIds?: string[];
   customerIds?: string[];
+  // See monthlyBillTemplateInUse(); the old template when not given.
+  template?: MonthlyBillTemplateKey;
+  // YYYY-MM-DD, the last date to pay. Required by monthly_bill_link_v2, unused by v1.
+  dueDate?: string;
 }): Promise<EnqueueResult> {
   assertNotificationsEnabled();
+
+  const template = input.template ?? "monthly_bill_link_v1";
+  const dueDate = input.dueDate ?? "";
+  if (template === "monthly_bill_link_v2" && hindiDate(dueDate) === null) {
+    throw new Error("Choose the last date to pay.");
+  }
 
   const { cityId, billingMonth, customerIds } = input;
   const plan = await planMonthlyBills(input);
   const chosen = customerIds ? new Set(customerIds) : null;
   const picked = chosen ? plan.candidates.filter((candidate) => chosen.has(candidate.customerId)) : plan.candidates;
 
+  // The unique index is per template, so a bill already messaged with the other one has to be left out here.
+  const already =
+    picked.length === 0
+      ? []
+      : await withDbTimeout(
+          prisma.notificationOutbox.findMany({
+            where: {
+              template: { in: MONTHLY_BILL_TEMPLATE_KEYS.filter((key) => key !== template) },
+              dedupeKey: { in: picked.map((candidate) => candidate.billId) },
+              customerId: { in: picked.map((candidate) => candidate.customerId) },
+            },
+            select: { dedupeKey: true },
+          }),
+          "Checking messages already queued",
+          20_000,
+        );
+  const done = new Set(already.map((row) => row.dedupeKey));
+
   const batchId = randomUUID();
   const skipped = plan.skipped;
-  const rows: Prisma.NotificationOutboxCreateManyInput[] = picked.map((candidate) => ({
+  const rows: Prisma.NotificationOutboxCreateManyInput[] = picked.filter((candidate) => !done.has(candidate.billId)).map((candidate) => ({
     customerId: candidate.customerId,
     recipient: candidate.recipient,
-    // Bills go out as the approved "monthly_bill_link_v1" template: the customer
+    // Bills go out as an approved "monthly_bill_link" template: the customer
     // gets the headline figure and a View bill button. The signed link is made at
     // SEND time from billId (see zoepact-sender.ts), so it is as fresh as the
     // message and nothing secret is stored here.
-    template: "monthly_bill_link_v1",
+    template,
     variables: {
       customerName: candidate.customerName,
       month: billingMonth.getUTCMonth() + 1,
       amountDue: candidate.amountDue,
       billId: candidate.billId,
+      ...(template === "monthly_bill_link_v2" ? { year: billingMonth.getUTCFullYear(), dueDate } : {}),
     } as unknown as Prisma.InputJsonValue,
     // The bill's own id — so re-running this for the same month cannot
     // produce a second message, whoever clicks and however many times.
@@ -206,7 +236,7 @@ export async function enqueueMonthlyBills(input: {
   return {
     batchId,
     queued: created.count,
-    alreadyQueued: rows.length - created.count,
+    alreadyQueued: picked.length - created.count,
     skipped,
   };
 }

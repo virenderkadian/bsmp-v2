@@ -7,7 +7,7 @@ import {
   getWalletBalance, sendTemplate, type SendTemplateInput, type ZoepactResult,
 } from "@/lib/notifications/zoepact";
 import {
-  deliveryCompletedValues, deliveryNoticeValues, isZoepactTemplateKey, monthlyBillLinkValues, paymentReceivedValues, paymentReminderValues, rateChangeValues,
+  deliveryCompletedValues, deliveryNoticeValues, isZoepactTemplateKey, monthlyBillLinkValues, monthlyBillLinkV2Values, paymentReceivedValues, paymentReminderValues, rateChangeValues,
   ZOEPACT_TEMPLATES, ZOEPACT_TEMPLATE_KEYS, zoepactVariableSchemas,
 } from "@/lib/notifications/zoepact-templates";
 import { prisma } from "@/lib/prisma";
@@ -134,10 +134,12 @@ export function buildZoepactSend(
     return { ok: true, input: { templateName, language, variables: deliveryNoticeValues(v) } };
   }
 
-  const v = parsed.data as { customerName: string; month: number; amountDue: number | string; billId: string };
-  const { variables: values, buttonToken } = monthlyBillLinkValues({
-    customerName: v.customerName, month: v.month, amountDue: v.amountDue, token: sign(v.billId),
-  });
+  const v = parsed.data as { customerName: string; month: number; year: number; amountDue: number | string; billId: string; dueDate: string };
+  const bill = { customerName: v.customerName, month: v.month, amountDue: v.amountDue, token: sign(v.billId) };
+  const { variables: values, buttonToken } =
+    template === "monthly_bill_link_v2"
+      ? monthlyBillLinkV2Values({ ...bill, year: v.year, dueDate: v.dueDate })
+      : monthlyBillLinkValues(bill);
   return {
     ok: true,
     input: {

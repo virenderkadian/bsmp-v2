@@ -174,6 +174,13 @@ describe("enqueueMonthlyBills", () => {
     expect(total).toBe(1);
   });
 
+  it("never sends both the old and the new message for the same bill, and v2 needs a last date", async () => {
+    await expect(enqueueMonthlyBills({ cityId, billingMonth: month, template: "monthly_bill_link_v2" })).rejects.toThrow(/last date/);
+    await enqueueMonthlyBills({ cityId, billingMonth: month });
+    const again = await enqueueMonthlyBills({ cityId, billingMonth: month, template: "monthly_bill_link_v2", dueDate: "2026-08-05" });
+    expect(again).toMatchObject({ queued: 0, alreadyQueued: 1 });
+  });
+
   it("refuses to send a DRAFT bill, whose figures can still change", async () => {
     await db.monthlyBill.update({ where: { id: bills.ok }, data: { status: "DRAFT" } });
 

@@ -1,5 +1,7 @@
 "use server";
 
+import { monthlyBillTemplateInUse } from "@/lib/notifications/bill-template";
+import type { MonthlyBillTemplateKey } from "@/lib/notifications/zoepact-templates";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getCurrentCityId } from "@/lib/current-city";
@@ -296,7 +298,7 @@ export type RecipientRow = {
 export type PickerState =
   | { status: "idle" }
   | { status: "error"; message: string }
-  | { status: "ready" | "queued"; message: string; rows: RecipientRow[]; skipped: SkippedCustomer[]; totalOutstanding?: string };
+  | { status: "ready" | "queued"; message: string; rows: RecipientRow[]; skipped: SkippedCustomer[]; totalOutstanding?: string; billTemplate?: MonthlyBillTemplateKey };
 
 const money = (value: string | number) =>
   `₹${Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -358,6 +360,7 @@ export async function previewBillsAction(billingMonth: string): Promise<PickerSt
     const plan = await planMonthlyBills({ cityId: await getCurrentCityId(), billingMonth: monthInputToDate(parsed.data.billingMonth) });
     return {
       status: "ready",
+      billTemplate: await monthlyBillTemplateInUse(),
       message: plan.candidates.length > 0 ? `${plan.candidates.length} customer(s) are eligible for a bill message.` : "No eligible bills for that month.",
       rows: plan.candidates.map((candidate) => ({
         id: candidate.customerId,
@@ -377,7 +380,11 @@ export async function previewBillsAction(billingMonth: string): Promise<PickerSt
   }
 }
 
-export async function queueBillsAction(billingMonth: string, customerIds: string[]): Promise<PickerState> {
+// dueDate (YYYY-MM-DD) is the last date to pay, printed in the v2 message; v1 has no place for it.
+const BILL_V2_WAITING =
+  "Bill messages wait for Meta to approve the new bill template (bsmp_monthly_bill_v2). Submit it from the Templates tab, then try again once it shows Approved.";
+
+export async function queueBillsAction(billingMonth: string, customerIds: string[], dueDate = ""): Promise<PickerState> {
   const parsed = queueBillsSchema.safeParse({ billingMonth });
   if (!parsed.success) return { status: "error", message: parsed.error.issues[0]?.message ?? "Select a valid month." };
 
@@ -387,10 +394,22 @@ export async function queueBillsAction(billingMonth: string, customerIds: string
     if (!ids.success) return { status: "error", message: "Invalid selection." };
     if (ids.data.length === 0) return { status: "error", message: "Select at least one customer." };
 
+    const template = await monthlyBillTemplateInUse();
+    if (template !== "monthly_bill_link_v2") {
+      return { status: "error", message: BILL_V2_WAITING };
+    }
+    {
+      const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+      if (!dueDate) return { status: "error", message: "Choose the last date to pay, then check who is eligible again." };
+      if (dueDate < today) return { status: "error", message: "The last date to pay has already passed. Choose a later date." };
+    }
+
     const result = await enqueueMonthlyBills({
       cityId: await getCurrentCityId(),
       billingMonth: monthInputToDate(parsed.data.billingMonth),
       customerIds: ids.data,
+      template,
+      dueDate,
     });
     revalidatePath("/whatsapp");
     return { status: "queued", message: queuedMessage(result, "bill message"), rows: [], skipped: result.skipped };

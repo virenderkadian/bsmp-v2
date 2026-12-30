@@ -95,6 +95,9 @@ export async function saveWordingVersion(input: {
   wording: WordingInput;
   actor: { id: string; name: string } | null;
 }): Promise<SaveWordingResult> {
+  if ("replacedBy" in ZOEPACT_TEMPLATES[input.key]) {
+    return { ok: false, errors: ["This template has been replaced. Change the newer one instead."] };
+  }
   const errors = validateWording(input.key, input.wording);
   if (errors.length > 0) return { ok: false, errors };
 

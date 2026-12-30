@@ -14,8 +14,9 @@ import { cn } from "@/lib/utils";
 
 // Routes that render outside the app chrome entirely (no sidebar/top bar) —
 // the unauthenticated auth screens, since they render before (or without) a
-// full session.
-const CHROMELESS_PATHS = ["/login", "/forgot-password", "/reset-password"];
+// full session, and the customer's public bill page (/b/<token>), which must
+// never show the office navigation.
+const CHROMELESS_PATHS = ["/login", "/forgot-password", "/reset-password", "/b"];
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "bsmpops:sidebar-collapsed";
 

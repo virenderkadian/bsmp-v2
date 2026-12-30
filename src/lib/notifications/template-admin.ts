@@ -171,7 +171,7 @@ export async function submitVersion(input: { key: string; versionId: string | nu
       category: definition.category,
       language: definition.language,
       body: wording.body,
-      footer: wording.footer,
+      ...(wording.footer ? { footer: wording.footer } : {}),
       ...(buttons ? { buttons } : {}),
     });
     if (!created.ok) return { ok: false, message: describeFailure(created) };

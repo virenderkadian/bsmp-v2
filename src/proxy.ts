@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { type NextRequest, NextResponse } from "next/server";
+import { isBillHost } from "@/lib/bill-host";
 
 // /reset-password must be public even though it's part of an auth flow: the
 // recovery code in its URL is only exchanged for a session client-side
@@ -41,6 +42,14 @@ const PUBLIC_PATHS = [
 ];
 
 export async function proxy(request: NextRequest) {
+  // bill.bsmp.in serves the customer's bill page and nothing else (see src/lib/bill-host.ts).
+  if (isBillHost(request.headers.get("host"))) {
+    // A plain 404 for anything else, with no redirect that would reveal the office host.
+    return request.nextUrl.pathname.startsWith("/b/")
+      ? NextResponse.next({ request })
+      : new NextResponse("Not found", { status: 404, headers: { "content-type": "text/plain" } });
+  }
+
   let supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(

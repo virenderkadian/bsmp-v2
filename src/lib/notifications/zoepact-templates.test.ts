@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   paymentModeWords, paymentReceivedValues,
   buildDeliveredItemsText, deliveryCompletedValues,
+  hindiDate, monthlyBillLinkV2Values,
   buttonLabelOf, SLOT_HELP, validateWording, versionName,
   buildRatesText, buildRatesTextHindi, deliveryNoticeValues, hindiUnit, isSingleLine, monthlyBillLinkValues, monthNames, paymentReminderValues,
   rateChangeValues, toSingleLine, ZOEPACT_TEMPLATES, zoepactVariableSchemas,
@@ -208,7 +209,29 @@ describe("editing a template's wording", () => {
   it("names a new version after the template, keeping the name Meta-safe", () => {
     expect(versionName(key, 2)).toBe("bsmp_payment_reminder_v2");
     expect(versionName("monthly_bill_link_v1", 3)).toBe("bsmp_monthly_bill_v3");
+    // Built in as _v2 already, so the first reworded one must not take that name again.
+    expect(versionName("monthly_bill_link_v2", 2)).toBe("bsmp_monthly_bill_v3");
     expect(versionName("rate_change_notice_v1", 2)).toMatch(/^[a-z0-9_]+$/);
+  });
+});
+
+describe("monthly bill with the last date to pay", () => {
+  const params = { customerName: "रमेश", month: 12, year: 2026, amountDue: "2450", dueDate: "2027-01-05" };
+
+  it("fills the name, month and year, amount and last date, and keeps the token apart", () => {
+    const { variables, buttonToken } = monthlyBillLinkV2Values({ ...params, token: "tok" });
+    expect(variables).toEqual(["रमेश", "दिसंबर 2026", "2,450.00", "5 जनवरी 2027"]);
+    expect(variables).toHaveLength(ZOEPACT_TEMPLATES.monthly_bill_link_v2.slots);
+    expect(buttonToken).toBe("tok");
+  });
+
+  it("only takes a real calendar date", () => {
+    expect(hindiDate("2027-02-30")).toBeNull();
+    expect(hindiDate("5/1/2027")).toBeNull();
+    const schema = zoepactVariableSchemas.monthly_bill_link_v2;
+    const stored = { ...params, billId: "3f2b8c1e-9d4a-4e7b-8a15-0c6d2f9e7b34" };
+    expect(schema.safeParse(stored).success).toBe(true);
+    expect(schema.safeParse({ ...stored, dueDate: "" }).success).toBe(false);
   });
 });
 

@@ -22,8 +22,10 @@ export function buildUpiUri(
   payeeName: string,
   options?: { amount?: number | string; note?: string },
 ): string {
+  // The id's "@" is left as it is: some UPI apps don't decode "%40" in `pa` and reject
+  // the payment as an invalid UPI ID. Spaces a pasted id may carry are removed.
   const parts = [
-    `pa=${encodeURIComponent(upiId)}`,
+    `pa=${encodeURIComponent(upiId.replace(/\s+/g, "")).replace(/%40/g, "@")}`,
     `pn=${encodeURIComponent(payeeName)}`,
   ];
 
@@ -44,6 +46,20 @@ export function buildUpiUri(
   parts.push("cu=INR");
 
   return `upi://pay?${parts.join("&")}`;
+}
+
+// The same payment, opened in one named app. A plain upi:// link goes to whichever
+// app the phone has set as its default for UPI, which is often WhatsApp; these open
+// the app the customer chooses. The schemes are the apps' own and work on Android;
+// on an iPhone an app that isn't installed simply does nothing.
+export function upiAppLinks(uri: string): Array<{ app: string; href: string }> {
+  const query = uri.slice(uri.indexOf("?") + 1);
+  return [
+    { app: "Google Pay", href: `tez://upi/pay?${query}` },
+    { app: "PhonePe", href: `phonepe://pay?${query}` },
+    { app: "Paytm", href: `paytmmp://pay?${query}` },
+    { app: "Other UPI app", href: uri },
+  ];
 }
 
 export async function generateUpiQrDataUrl(
