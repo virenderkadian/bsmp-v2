@@ -1,5 +1,6 @@
 "use server";
 
+import { requireUser } from "@/lib/current-user";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
@@ -34,6 +35,7 @@ export async function updateCustomerLocation(
   _prevState: CustomerLocationActionState = idleState,
   formData: FormData,
 ): Promise<CustomerLocationActionState> {
+  await requireUser();
   void _prevState;
 
   const parsed = schema.safeParse({

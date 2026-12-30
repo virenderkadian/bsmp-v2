@@ -1,5 +1,6 @@
 "use server";
 
+import { requireAdmin } from "@/lib/current-user";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { logAudit } from "@/lib/audit";
@@ -31,6 +32,7 @@ export async function setBillingRoute(
   _prevState: BillingRouteActionState = idleState,
   formData: FormData,
 ): Promise<BillingRouteActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = setBillingRouteSchema.safeParse({

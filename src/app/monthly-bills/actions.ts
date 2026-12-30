@@ -1,5 +1,6 @@
 "use server";
 
+import { requireAdmin } from "@/lib/current-user";
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -89,6 +90,7 @@ export async function generateMonthlyBills(
   _prevState: MonthlyBillActionState = idleState,
   formData: FormData,
 ): Promise<MonthlyBillActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = generateSchema.safeParse({
@@ -446,6 +448,7 @@ export async function updateMonthlyBillStatus(
   _prevState: MonthlyBillActionState = idleState,
   formData: FormData,
 ): Promise<MonthlyBillActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = updateSchema.safeParse({
@@ -526,6 +529,7 @@ export async function revertGeneratedBillsToDraft(
   _prevState: MonthlyBillActionState = idleState,
   formData: FormData,
 ): Promise<MonthlyBillActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = revertGeneratedSchema.safeParse({

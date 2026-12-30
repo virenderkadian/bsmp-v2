@@ -1,5 +1,6 @@
 "use server";
 
+import { requireAdmin, requireUser } from "@/lib/current-user";
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -136,6 +137,7 @@ async function runAction(action: () => Promise<void>, successMessage: string): P
 }
 
 export async function createProduct(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = productSchema.safeParse({
     code: getValue(formData, "code"),
@@ -184,6 +186,7 @@ export async function createProduct(_prevState: ActionState = idleState, formDat
 }
 
 export async function updateProduct(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = productSchema.extend({ id: idSchema }).safeParse({
     id: getValue(formData, "id"),
@@ -237,6 +240,7 @@ export async function updateProduct(_prevState: ActionState = idleState, formDat
 }
 
 export async function createVehicle(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = vehicleSchema.safeParse({
     code: getValue(formData, "code"),
@@ -263,6 +267,7 @@ export async function createVehicle(_prevState: ActionState = idleState, formDat
 }
 
 export async function updateVehicle(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = vehicleSchema.extend({ id: idSchema }).safeParse({
     id: getValue(formData, "id"),
@@ -293,6 +298,7 @@ export async function updateVehicle(_prevState: ActionState = idleState, formDat
 // scrypt hash (see src/lib/driver-auth.ts), never the PIN. The vehicle.update
 // is city-scoped by the Prisma backstop once getCurrentCityId() sets context.
 export async function setVehiclePin(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = vehiclePinSchema.safeParse({
     id: getValue(formData, "id"),
@@ -313,6 +319,7 @@ export async function setVehiclePin(_prevState: ActionState = idleState, formDat
 }
 
 export async function createRoute(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = routeSchema.safeParse({
     code: getValue(formData, "code"),
@@ -343,6 +350,7 @@ export async function createRoute(_prevState: ActionState = idleState, formData:
 }
 
 export async function updateRoute(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = routeSchema.extend({ id: idSchema }).safeParse({
     id: getValue(formData, "id"),
@@ -412,6 +420,7 @@ async function findCustomersNamed(cityId: string, name: string) {
 }
 
 export async function createCustomer(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = customerCreateSchema.safeParse({
     name: getValue(formData, "name"),
@@ -501,6 +510,7 @@ export async function createCustomersBulk(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
 
   let rawRows: unknown;
@@ -584,6 +594,7 @@ export async function createCustomersBulk(
 }
 
 export async function updateCustomer(_prevState: ActionState = idleState, formData: FormData): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
   const parsed = customerSchema.extend({ id: idSchema }).safeParse({
     id: getValue(formData, "id"),
@@ -633,6 +644,7 @@ export async function setCustomerActiveState(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = activeStateSchema.safeParse({
@@ -663,6 +675,7 @@ export async function setProductActiveState(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = activeStateSchema.safeParse({
@@ -693,6 +706,7 @@ export async function setRouteActiveState(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = activeStateSchema.safeParse({
@@ -723,6 +737,7 @@ export async function setVehicleActiveState(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = activeStateSchema.safeParse({
@@ -763,6 +778,7 @@ export type GlobalCustomerSearchResult = {
 // no "browse on focus" case: there's no natural set to show before typing
 // here, so an empty query returns nothing.
 export async function searchCustomersGlobal(query: string): Promise<GlobalCustomerSearchResult[]> {
+  await requireUser();
   const cityId = await getCurrentCityId();
   const trimmed = query.trim();
 

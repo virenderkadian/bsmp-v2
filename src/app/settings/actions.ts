@@ -1,5 +1,6 @@
 "use server";
 
+import { requireAdmin } from "@/lib/current-user";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { getCurrentCityId } from "@/lib/current-city";
@@ -39,6 +40,7 @@ export async function updateBusinessProfile(
   _prevState: SettingsActionState = idleState,
   formData: FormData,
 ): Promise<SettingsActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = businessProfileSchema.safeParse({

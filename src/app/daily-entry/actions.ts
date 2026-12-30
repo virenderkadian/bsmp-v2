@@ -1,5 +1,6 @@
 "use server";
 
+import { requireAdmin, requireUser } from "@/lib/current-user";
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -62,6 +63,7 @@ export async function saveDailyEntry(
   _prevState: DailyEntryActionState = idleState,
   formData: FormData,
 ): Promise<DailyEntryActionState> {
+  await requireUser();
   void _prevState;
 
   try {
@@ -496,6 +498,7 @@ export async function revertMonthBillsToDraft(
   _prevState: DailyEntryActionState = idleState,
   formData: FormData,
 ): Promise<DailyEntryActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = revertSchema.safeParse({

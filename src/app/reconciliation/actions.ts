@@ -1,5 +1,7 @@
 "use server";
 
+import { recordableStatus } from "@/lib/permissions";
+import { requireAdmin, requireUser } from "@/lib/current-user";
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -101,6 +103,7 @@ async function requireCityVehicles(cityId: string, vehicleIds: string[]) {
 // Every stock screen saves through here, and sends only the figures that were typed. A figure that
 // is not sent is left exactly as it is, and a saved day keeps the rate it was saved with.
 export async function saveStockCells(cells: StockCell[]): Promise<ActionState> {
+  await requireUser();
   const parsed = stockCellsSchema.safeParse(cells);
 
   if (!parsed.success) {
@@ -203,6 +206,7 @@ export async function saveVehicleCycleStock(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  await requireUser();
   void _prevState;
 
   const parsed = saveStockSchema.safeParse({
@@ -277,6 +281,7 @@ export async function recordCashSalePayment(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  const actor = await requireUser();
   void _prevState;
 
   const parsed = paymentSchema.safeParse({
@@ -304,7 +309,7 @@ export async function recordCashSalePayment(
         amount: parsed.data.amount,
         paymentDate: new Date(parsed.data.paymentDate),
         mode: parsed.data.mode,
-        status: parsed.data.status,
+        status: recordableStatus(actor.role, parsed.data.status),
         referenceNo: asOptional(parsed.data.referenceNo ?? ""),
         notes: asOptional(parsed.data.notes ?? ""),
       },
@@ -335,6 +340,7 @@ export async function updateCashSalePayment(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = paymentUpdateSchema.safeParse({
@@ -399,6 +405,7 @@ export async function cancelCashSalePayment(
   _prevState: ActionState = idleState,
   formData: FormData,
 ): Promise<ActionState> {
+  await requireAdmin();
   void _prevState;
 
   const id = getValue(formData, "id");

@@ -1,5 +1,6 @@
 "use server";
 
+import { requireUser } from "@/lib/current-user";
 import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -166,6 +167,7 @@ export async function addMonthlyRouteSequenceLine(
   _prevState: MonthlySequenceActionState = idleState,
   formData: FormData,
 ): Promise<MonthlySequenceActionState> {
+  await requireUser();
   void _prevState;
 
   const parsed = addSequenceLineSchema.safeParse({
@@ -334,6 +336,7 @@ export async function createCustomerAndAddToMonthlyRouteSequence(
   _prevState: MonthlySequenceQuickCreateState = idleState,
   formData: FormData,
 ): Promise<MonthlySequenceQuickCreateState> {
+  await requireUser();
   void _prevState;
 
   const parsed = quickCreateCustomerSequenceSchema.safeParse({
@@ -456,6 +459,7 @@ export async function reorderMonthlyRouteSequenceLines(
   _prevState: MonthlySequenceActionState = idleState,
   formData: FormData,
 ): Promise<MonthlySequenceActionState> {
+  await requireUser();
   void _prevState;
 
   const parsed = reorderSequenceLinesSchema.safeParse({
@@ -488,6 +492,7 @@ export async function removeMonthlyRouteSequenceLine(
   _prevState: MonthlySequenceActionState = idleState,
   formData: FormData,
 ): Promise<MonthlySequenceActionState> {
+  await requireUser();
   void _prevState;
 
   const parsed = removeSequenceLineSchema.safeParse({
@@ -558,6 +563,7 @@ export async function searchMonthlySequenceCustomers(input: {
   sequenceMonth: string;
   excludeCustomerIds: string[];
 }): Promise<MonthlySequenceCustomerOption[]> {
+  await requireUser();
   const cityId = await getCurrentCityId();
   const sequenceMonth = monthInputToDate(input.sequenceMonth);
   const query = input.query.trim();

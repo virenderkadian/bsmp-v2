@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentCityId } from "@/lib/current-city";
-import { getCurrentUser } from "@/lib/current-user";
+import { getCurrentUser, requireAdmin } from "@/lib/current-user";
 import { logAudit } from "@/lib/audit";
 
 export type BankReconciliationActionState = {
@@ -39,6 +39,7 @@ export async function recordBankStatementPayments(
   _prevState: BankReconciliationActionState,
   formData: FormData,
 ): Promise<BankReconciliationActionState> {
+  await requireAdmin();
   void _prevState;
 
   const raw = formData.get("rows");

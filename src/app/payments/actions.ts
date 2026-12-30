@@ -1,11 +1,12 @@
 "use server";
 
+import { recordableStatus } from "@/lib/permissions";
 import { revalidatePath } from "next/cache";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentCityId } from "@/lib/current-city";
-import { getCurrentUser } from "@/lib/current-user";
+import { getCurrentUser, requireAdmin, requireUser } from "@/lib/current-user";
 import { logAudit } from "@/lib/audit";
 import { findLockingBill } from "@/lib/bill-ledger";
 import {
@@ -19,6 +20,7 @@ import {
 // (a plain exported function from lib/payments.ts isn't one — only exports
 // from a "use server" file are).
 export async function getCustomerRoutesForMonth(customerId: string, month: string): Promise<PaymentRouteOption[]> {
+  await requireUser();
   return getCustomerRoutesForMonthQuery(customerId, month);
 }
 
@@ -136,6 +138,7 @@ export async function updatePayment(
   _prevState: PaymentActionState = idleState,
   formData: FormData,
 ): Promise<PaymentActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = paymentUpdateSchema.safeParse({
@@ -207,6 +210,7 @@ export async function setPaymentStatus(
   _prevState: PaymentActionState = idleState,
   formData: FormData,
 ): Promise<PaymentActionState> {
+  await requireAdmin();
   void _prevState;
 
   const parsed = paymentStatusSchema.safeParse({
@@ -262,6 +266,7 @@ export async function createBulkRoutePayments(
   _prevState: PaymentActionState = idleState,
   formData: FormData,
 ): Promise<PaymentActionState> {
+  const actor = await requireUser();
   void _prevState;
 
   const parsed = bulkPaymentSchema.safeParse({
@@ -367,7 +372,7 @@ export async function createBulkRoutePayments(
           billingMonth,
           paymentDate: new Date(parsed.data.paymentDate),
           mode: parsed.data.mode,
-          defaultStatus: parsed.data.status,
+          defaultStatus: recordableStatus(actor.role, parsed.data.status),
           totalAmount,
           referenceNo: asOptional(parsed.data.referenceNo ?? ""),
           notes: asOptional(parsed.data.notes ?? ""),
@@ -390,7 +395,7 @@ export async function createBulkRoutePayments(
           amount: entry.amount,
           paymentDate: new Date(parsed.data.paymentDate),
           mode: parsed.data.mode,
-          status: parsed.data.status,
+          status: recordableStatus(actor.role, parsed.data.status),
           referenceNo: asOptional(parsed.data.referenceNo ?? ""),
           notes: asOptional(parsed.data.notes ?? ""),
         })),
@@ -411,6 +416,7 @@ export async function createBulkRoutePayments(
 // Fetched on demand when the operator opens a row's bill, rather than shipped
 // with the sheet — see getBillQuickView.
 export async function fetchBillQuickView(customerId: string, month: string): Promise<BillQuickView> {
+  await requireUser();
   return getBillQuickView(customerId, month);
 }
 
@@ -439,6 +445,7 @@ export async function createDoorstepPayment(
   _prevState: PaymentActionState = idleState,
   formData: FormData,
 ): Promise<PaymentActionState> {
+  const actor = await requireUser();
   void _prevState;
 
   const token = crypto.randomUUID();
@@ -496,7 +503,9 @@ export async function createDoorstepPayment(
         amount: parsed.data.amount,
         paymentDate,
         mode: parsed.data.mode,
-        status: "VERIFIED",
+        // An admin entering money in hand records it VERIFIED; a USER's entry
+        // waits for an admin, like a driver's (src/lib/permissions.ts).
+        status: recordableStatus(actor.role, "VERIFIED"),
         notes: asOptional(parsed.data.notes ?? ""),
         collectedById: collectedBy?.id ?? null,
       },
