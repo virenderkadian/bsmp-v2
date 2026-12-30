@@ -2,6 +2,7 @@ import NetInfo from "@react-native-community/netinfo";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, AppState } from "react-native";
 import { getAllQueued } from "@/offline-queue";
+import { retryDelayMs } from "@/refresh-policy";
 import { flushOfflineQueue, type SyncResult } from "@/sync";
 
 type OfflineSyncValue = {
@@ -21,8 +22,10 @@ const OfflineSyncContext = createContext<OfflineSyncValue>({
 });
 
 // App-wide: tracks how many delivery marks are queued locally (not yet
-// confirmed by the server) and auto-flushes on reconnect / app foreground,
-// with a slow fallback poll in case a platform ever misses those events.
+// confirmed by the server) and auto-flushes on reconnect / app foreground. If
+// saves are still waiting after that, it retries on a slowing, jittered schedule
+// (retryDelayMs) in case a platform missed those events; with nothing waiting
+// there is no timer and no request.
 // Screens read pendingCount/isOnline for their own indicators and call
 // syncNow() for a manual "sync now" action; the actual replay logic lives in
 // src/sync.ts, this just decides WHEN to call it.
@@ -83,16 +86,37 @@ export function OfflineSyncProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    // Fallback in case a NetInfo/AppState event is ever missed on some device.
-    const poll = setInterval(syncNow, 60_000);
-
     return () => {
       unsubscribeNetInfo();
       appStateSubscription.remove();
-      clearInterval(poll);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Fallback in case a NetInfo/AppState event is ever missed on some device: while saves
+  // are waiting, try again after 30 s, then 1 m, 2 m, 4 m, then every 5 m, each with a
+  // random +/-20% so phones that lost signal together do not retry together. It starts
+  // over when the queue empties, and does nothing at all while the queue is empty.
+  const hasPending = pendingCount > 0;
+  useEffect(() => {
+    if (!hasPending) return;
+    let cancelled = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      timer = setTimeout(async () => {
+        if (cancelled) return;
+        await syncNow();
+        attempt += 1;
+        if (!cancelled) schedule();
+      }, retryDelayMs(attempt));
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [hasPending, syncNow]);
 
   return (
     <OfflineSyncContext.Provider value={{ pendingCount, isOnline, syncing, syncNow, refreshPendingCount }}>

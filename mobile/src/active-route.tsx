@@ -35,10 +35,12 @@ const ActiveRouteContext = createContext<ActiveRouteValue>({
 // the device's local completion markers (whether the driver tapped Finish).
 // Both are needed — a route is only "not active" once it's explicitly done.
 //
-// Refreshed on mount, when the app returns to the foreground, on a slow
-// fallback poll, and explicitly after every save from the run screen — the
-// combination means the indicator is never stale by more than a moment even
-// though the underlying state (saved daily-entry lines) has no push channel.
+// Refreshed on mount, when the app returns to the foreground, and explicitly
+// after every save from the run screen. There is deliberately NO timer: a phone
+// nobody is using sends nothing (see src/refresh-policy.ts). The only thing it
+// can miss is a change made elsewhere (the office, another phone) while the app
+// stays in the foreground untouched, and it catches up the next time the driver
+// returns to the app or saves.
 export function ActiveRouteProvider({ children }: { children: ReactNode }) {
   const { token, vehicle } = useSession();
   const vehicleId = vehicle?.id ?? null;
@@ -91,12 +93,10 @@ export function ActiveRouteProvider({ children }: { children: ReactNode }) {
     setProgress({});
     setRoutesInfo(null);
     refresh();
-    const poll = setInterval(refresh, 60_000);
     const subscription = AppState.addEventListener("change", (state) => {
       if (state === "active") refresh();
     });
     return () => {
-      clearInterval(poll);
       subscription.remove();
     };
   }, [token, refresh]);

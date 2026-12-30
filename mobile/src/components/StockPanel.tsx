@@ -4,6 +4,8 @@ import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, Sc
 import type { DriverStockAction, DriverStockProduct, DriverStockRequest, DriverStockResponse, RouteShift } from "@shared/driver-api-types";
 import { api, ApiError } from "@/api";
 import { CycleSwitch } from "@/components/CycleSwitch";
+import { msUntilNextCycleSwitch } from "@/refresh-policy";
+import { useRefreshOnFocus } from "@/use-refresh-on-focus";
 import { radius } from "@/theme";
 import { Card, Chip, Eyebrow, PrimaryButton, useColors } from "@/ui";
 
@@ -58,16 +60,29 @@ export function StockPanel({ compact = false, onSaved, onStock, cycleDate: reque
     finally { setLoading(false); }
   }, [viewedCycleDate, showPrevious, requestedCycleDate]);
   useEffect(() => { void load(); }, [load]);
+
+  // Brings the CURRENT cycle up to date (and notices the cycle has changed).
+  const refreshCurrent = useCallback(() => {
+    if (requestedCycleDate) return;
+    void api.stock().then((result) => {
+      setCurrentCycleDate(result.cycleDate);
+      if (!showPrevious) setStock(result);
+    }).catch(() => undefined);
+  }, [requestedCycleDate, showPrevious]);
+
+  // No polling: refresh when the driver comes back to this screen or to the app (the first
+  // load above already covers opening it), and once at the moment the cycle switches at
+  // 4pm, which is a single timer to that time, re-armed each day.
+  useRefreshOnFocus(refreshCurrent, { skipFirst: true });
+  const [switchTick, setSwitchTick] = useState(0);
   useEffect(() => {
     if (requestedCycleDate) return;
-    const timer = setInterval(() => {
-      void api.stock().then((result) => {
-        setCurrentCycleDate(result.cycleDate);
-        if (!showPrevious) setStock(result);
-      }).catch(() => undefined);
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, [requestedCycleDate, showPrevious]);
+    const timer = setTimeout(() => {
+      refreshCurrent();
+      setSwitchTick((tick) => tick + 1);
+    }, msUntilNextCycleSwitch(new Date()) + 2_000);
+    return () => clearTimeout(timer);
+  }, [requestedCycleDate, refreshCurrent, switchTick]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(null), 4000);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, Text } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import type { DriverRoutesResponse } from "@shared/driver-api-types";
@@ -7,6 +7,7 @@ import { TAB_BAR_HEIGHT } from "@/components/ActiveRoutePill";
 import { CycleSwitch } from "@/components/CycleSwitch";
 import { RouteCard } from "@/route-card";
 import { inCycleOrder } from "@/route-progress";
+import { useRefreshOnFocus } from "@/use-refresh-on-focus";
 import { Card, ScreenTitle, useColors } from "@/ui";
 
 export default function DeliveryScreen() {
@@ -27,11 +28,9 @@ export default function DeliveryScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => { void load(); }, 60_000);
-    return () => clearInterval(timer);
-  }, [load]);
+  // Fresh when the driver opens the tab, switches back to it, or returns to the app,
+  // not on a timer.
+  useRefreshOnFocus(load);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);

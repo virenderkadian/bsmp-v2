@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import type { DriverDuesResponse, DriverRoutesResponse, DriverStockResponse } from "@shared/driver-api-types";
@@ -11,6 +11,7 @@ import { TAB_BAR_HEIGHT } from "@/components/ActiveRoutePill";
 import { RouteCard } from "@/route-card";
 import { inCycleOrder } from "@/route-progress";
 import { useSession } from "@/session";
+import { useRefreshOnFocus } from "@/use-refresh-on-focus";
 import { radius } from "@/theme";
 import { Card, Chip, Eyebrow, ScreenTitle, useColors } from "@/ui";
 
@@ -48,13 +49,17 @@ export default function DashboardScreen() {
     if (!morningStarted) return;
     void api.stock().then(setStock).catch(() => setStock(null));
   }, [morningStarted]);
-  useEffect(loadStock, [loadStock]);
-
+  // The stock tile loads when the morning round starts (loadStock changes then); the first
+  // run, on mount, is covered by the focus refresh below.
+  const stockMounted = useRef(false);
   useEffect(() => {
-    void load();
-    const timer = setInterval(() => { void api.routes().then(setRouteData).catch(() => undefined); }, 60_000);
-    return () => clearInterval(timer);
-  }, [load]);
+    if (!stockMounted.current) { stockMounted.current = true; return; }
+    loadStock();
+  }, [loadStock]);
+
+  // Fresh when the driver opens the dashboard, switches back to it, or returns to the app,
+  // not on a timer: a phone nobody is using sends nothing.
+  useRefreshOnFocus(() => { loadStock(); return load(); });
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);

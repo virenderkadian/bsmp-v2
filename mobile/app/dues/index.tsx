@@ -1,9 +1,10 @@
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import type { DriverDuesResponse } from "@shared/driver-api-types";
 import { api, ApiError } from "@/api";
+import { useRefreshOnFocus } from "@/use-refresh-on-focus";
 import { Card, useColors } from "@/ui";
 
 function formatRupees(value: string): string {
@@ -39,9 +40,9 @@ export default function DuesScreen() {
     }
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  // Always read fresh when the screen is shown (interval 0): a stale amount on a screen
+  // that collects money is how a payment gets collected twice.
+  useRefreshOnFocus(load, { minIntervalMs: 0 });
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);

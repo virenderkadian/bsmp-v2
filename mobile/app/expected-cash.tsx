@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AdminVehiclePayment, DriverStockResponse } from "@shared/driver-api-types";
@@ -9,6 +9,7 @@ import { useSession } from "@/session";
 import { api, ApiError } from "@/api";
 import { expectedCashSummary } from "@/stock-expected";
 import { radius } from "@/theme";
+import { useRefreshOnFocus } from "@/use-refresh-on-focus";
 import { Card, Chip, Eyebrow, PrimaryButton, useColors } from "@/ui";
 
 function rupees(value: number): string {
@@ -53,7 +54,8 @@ export default function ExpectedCashScreen() {
       setError(err instanceof ApiError ? err.message : "Couldn't load stock.");
     }
   }, [admin]);
-  useEffect(() => { void load(); }, [load]);
+  // Always read fresh when the screen is shown: these are the figures cash is checked against.
+  useRefreshOnFocus(load, { minIntervalMs: 0 });
   const onRefresh = useCallback(async () => { setRefreshing(true); await load(); setRefreshing(false); }, [load]);
 
   const morningStarted = useMorningStarted();

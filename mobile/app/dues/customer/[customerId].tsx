@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import type { DriverDuesCustomer, DriverDuesResponse } from "@shared/driver-api-types";
@@ -8,6 +8,7 @@ import { CollectPaymentModal } from "@/components/CollectPaymentModal";
 import { getPaidToday, markPaidToday } from "@/payments-today";
 import { recordOrQueuePayment } from "@/record-payment";
 import { loadUpi, saveUpi } from "@/upi-cache";
+import { useRefreshOnFocus } from "@/use-refresh-on-focus";
 import { Card, PrimaryButton, useColors } from "@/ui";
 
 function formatRupees(value: string): string {
@@ -83,9 +84,8 @@ export default function CustomerDuesScreen() {
     }
   }, [customerId, routeIdParam, nameParam, codeParam, outstandingParam]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  // Always read fresh when the screen is shown, including coming back after a payment.
+  useRefreshOnFocus(load, { minIntervalMs: 0 });
 
   const collect = async (amount: number, mode: "CASH" | "UPI") => {
     if (!customer || !routeId || collecting) return;
