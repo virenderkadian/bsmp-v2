@@ -4,6 +4,7 @@ import { loadDues } from "@/lib/dues-data";
 import { prisma } from "@/lib/prisma";
 import { updateRecentOrderCache } from "@/lib/daily-entry-guard";
 import { classifyRecentOrder, type RecentEntry, type RecentOrderSuggestion } from "@/lib/driver-suggestion";
+import { getExtrasElsewhere, getRouteExtraLines, isDateInput, saveExtraLine, searchExtraCustomers, usualRoutesFor } from "@/lib/extra-deliveries";
 import type {
   DriverBillDetailResponse,
   DriverDuesCustomer,
@@ -149,7 +150,7 @@ export async function getDriverSheet(
   const routeCustomerIds = route.monthlySequences.map((seq) => seq.customerId);
 
   // Order matters — must match the array below.
-  const [products, profile, previousBills, recentOrders] = await Promise.all([
+  const [products, profile, previousBills, recentOrders, extraLines, elsewhere] = await Promise.all([
     // cityId is REQUIRED here, not optional hardening: without it this
     // returned every city's catalog merged together, so a driver saw
     // products that don't exist in their city (and could have delivered
@@ -202,6 +203,13 @@ export async function getDriverSheet(
       where: { customerId: { in: routeCustomerIds } },
       select: { customerId: true, productId: true, entries: true },
     }),
+    // Extra deliveries on this route for the date (customers not on its
+    // sequence), and extras OTHER vehicles made today to this route's own
+    // customers, for the "also got today" note.
+    isDateInput(dateInput) ? getRouteExtraLines({ cityId, routeId, date: dateInput }) : Promise.resolve([]),
+    isDateInput(dateInput)
+      ? getExtrasElsewhere({ cityId, routeId, date: dateInput, customerIds: routeCustomerIds })
+      : Promise.resolve(new Map<string, Array<{ routeCode: string; vehicleName: string | null; items: string }>>()),
   ]);
 
   const lineByCustomer = new Map((route.entries[0]?.lines ?? []).map((line) => [line.customerId, line]));
@@ -269,7 +277,9 @@ export async function getDriverSheet(
       };
     });
 
+    const notes = elsewhere.get(seq.customerId);
     return {
+      ...(notes && notes.length > 0 ? { elsewhereToday: notes } : {}),
       customerId: seq.customerId,
       customerCode: seq.customer.code,
       sequenceNo: seq.sequenceNo,
@@ -291,12 +301,125 @@ export async function getDriverSheet(
     };
   });
 
+  // Extras: always saved, never pre-filled, product rows exactly as recorded.
+  const extras: DriverSheetCustomer[] = extraLines.map((line) =>
+    extraSheetCustomer(products, line, line.usualRoute),
+  );
+
   return {
     route: { id: route.id, code: route.code, name: route.name, shift: route.shift },
     date: dateInput,
     customers,
+    extras,
     upi: profile?.upiId ? { upiId: profile.upiId, payeeName: profile.businessName } : null,
   };
+}
+
+type CatalogProduct = { id: string; code: string; name: string; shortName: string | null; unit: string; defaultRate: unknown };
+
+// An extra delivery as a stop card. `line` is the saved extra, or null for a
+// customer the driver has just picked and not saved yet.
+function extraSheetCustomer(
+  catalog: CatalogProduct[],
+  line: {
+    customerId: string;
+    customerCode: string;
+    customerName: string;
+    customerArea: string | null;
+    mobile: string | null;
+    latitude: string | null;
+    longitude: string | null;
+    remarks: string | null;
+    products: Array<{ productId: string; quantity: number; rateSnapshot: number }>;
+  },
+  usualRoute: string | null,
+  saved = true,
+): DriverSheetCustomer {
+  const savedProducts = new Map(line.products.map((product) => [product.productId, product]));
+  return {
+    customerId: line.customerId,
+    customerCode: line.customerCode,
+    sequenceNo: 0,
+    name: line.customerName,
+    area: line.customerArea,
+    mobile: line.mobile,
+    products: catalog.map((product) => {
+      const entry = savedProducts.get(product.id);
+      return {
+        productId: product.id,
+        code: product.code,
+        name: product.name,
+        shortName: product.shortName,
+        unit: product.unit,
+        rate: String(entry?.rateSnapshot ?? product.defaultRate),
+        defaultQty: "0",
+        deliveredQty: String(entry?.quantity ?? 0),
+        occasional: null,
+      };
+    }),
+    skipped: false,
+    remarks: line.remarks,
+    saved,
+    previousBill: null,
+    latitude: line.latitude,
+    longitude: line.longitude,
+    extra: { usualRoute },
+  };
+}
+
+// Customers in the driver's city matching a name, code or area, to add as an
+// extra delivery on this route. Null when the route isn't this vehicle's.
+export async function searchDriverExtraCustomers(vehicleId: string, cityId: string, routeId: string, dateInput: string, query: string) {
+  const route = await prisma.route.findFirst({ where: { id: routeId, cityId, vehicleId, isActive: true }, select: { id: true } });
+  if (!route) return null;
+  return searchExtraCustomers({ cityId, routeId, date: dateInput, query });
+}
+
+// The stop card for a customer the driver picked as an extra: the saved extra
+// if there is one today, otherwise a blank card (every quantity 0).
+export async function getDriverExtraCard(
+  vehicleId: string,
+  cityId: string,
+  routeId: string,
+  dateInput: string,
+  customerId: string,
+): Promise<{ ok: true; customer: DriverSheetCustomer } | { ok: false; status: number; error: string }> {
+  if (!isDateInput(dateInput)) return { ok: false, status: 400, error: "A valid date is required." };
+  const route = await prisma.route.findFirst({ where: { id: routeId, cityId, vehicleId, isActive: true }, select: { id: true } });
+  if (!route) return { ok: false, status: 404, error: "Route not found for this vehicle." };
+
+  const [customer, onRoute, catalog, existing, usual] = await Promise.all([
+    prisma.customer.findFirst({
+      where: { id: customerId, cityId, isActive: true },
+      select: { id: true, code: true, name: true, area: true, mobile: true, latitude: true, longitude: true },
+    }),
+    prisma.monthlyRouteCustomerSequence.findFirst({
+      where: { routeId, customerId, sequenceMonth: toMonthStart(dateInput), status: "ACTIVE" },
+      select: { id: true },
+    }),
+    prisma.product.findMany({
+      where: { cityId, isActive: true, OR: [{ showInDailyEntry: true }, { includeInReconciliation: true }] },
+      orderBy: [{ displayOrder: "asc" }, { code: "asc" }],
+      select: { id: true, code: true, name: true, shortName: true, unit: true, defaultRate: true },
+    }),
+    getRouteExtraLines({ cityId, routeId, date: dateInput }).then((lines) => lines.find((line) => line.customerId === customerId) ?? null),
+    usualRoutesFor(cityId, dateInput, [customerId]),
+  ]);
+  if (!customer) return { ok: false, status: 404, error: "Customer not found." };
+  if (onRoute) return { ok: false, status: 409, error: "This customer is already on this route. Use their normal stop." };
+
+  const line = existing ?? {
+    customerId: customer.id,
+    customerCode: customer.code,
+    customerName: customer.name,
+    customerArea: customer.area,
+    mobile: customer.mobile,
+    latitude: customer.latitude !== null ? String(customer.latitude) : null,
+    longitude: customer.longitude !== null ? String(customer.longitude) : null,
+    remarks: null,
+    products: [],
+  };
+  return { ok: true, customer: extraSheetCustomer(catalog, line, usual.get(customerId) ?? null, Boolean(existing)) };
 }
 
 export type SaveDriverLineInput = {
@@ -309,6 +432,8 @@ export type SaveDriverLineInput = {
   // Re-verified server-side rather than trusted outright, since it overwrites
   // persisted customer data.
   confirmLocationUpdate?: boolean;
+  // An extra delivery: the customer is not on this route's sequence.
+  extra?: boolean;
 };
 
 export type SaveDriverLineResult =
@@ -343,7 +468,26 @@ export async function saveDriverLine(
     select: { sequenceNo: true },
   });
   if (!sequence) {
-    return { ok: false, error: "Customer isn't on this route's sequence for the month." };
+    if (!input.extra) {
+      return { ok: false, error: "Customer isn't on this route's sequence for the month." };
+    }
+    // An extra delivery: saved on this route because this vehicle carried it.
+    if (input.skipped) {
+      return { ok: false, error: "An extra delivery can't be skipped. Set it to 0 instead." };
+    }
+    const saved = await saveExtraLine({
+      cityId,
+      routeId,
+      date: dateInput,
+      customerId,
+      products: input.products,
+      remarks: input.remarks,
+      createVehicleId: vehicleId,
+      createSyncStatus: "SYNCED",
+    });
+    if (!saved.ok) return { ok: false, error: saved.error };
+    const card = await getDriverExtraCard(vehicleId, cityId, routeId, dateInput, customerId);
+    return card.ok ? { ok: true, customer: card.customer } : { ok: false, error: "Saved, but could not reload the customer." };
   }
 
   // Scoped by CUSTOMER, not by route. A customer running two routes gets one
@@ -409,10 +553,13 @@ export async function saveDriverLine(
 
     const line = await tx.dailyRouteEntryLine.upsert({
       where: { entryId_customerId: { entryId: entry.id, customerId } },
-      update: { sequenceNo: sequence.sequenceNo, skipped: input.skipped, remarks: input.remarks?.trim() || null },
+      // isExtra cleared: the customer is on the sequence now, so this is a
+      // normal stop even if an extra was saved for them earlier in the day.
+      update: { sequenceNo: sequence.sequenceNo, skipped: input.skipped, remarks: input.remarks?.trim() || null, isExtra: false },
       create: {
         entryId: entry.id,
         customerId,
+        isExtra: false,
         sequenceNo: sequence.sequenceNo,
         skipped: input.skipped,
         remarks: input.remarks?.trim() || null,

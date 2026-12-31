@@ -47,6 +47,19 @@ function customer(overrides: Partial<DriverSheetCustomer> = {}): DriverSheetCust
 }
 
 describe("summariseRound", () => {
+  it("counts extra deliveries apart from the stops but includes their milk in the totals", () => {
+    const summary = summariseRound([
+      customer({ customerId: "c-1", products: [{ ...BUFFALO, deliveredQty: "2" }] }),
+      customer({ customerId: "c-2", saved: false }),
+      customer({ customerId: "x-1", sequenceNo: 0, extra: { usualRoute: "S09M · MANDEEP" }, products: [{ ...BUFFALO, deliveredQty: "1" }] }),
+      // Picked but not saved yet: not counted anywhere.
+      customer({ customerId: "x-2", sequenceNo: 0, saved: false, extra: { usualRoute: null }, products: [{ ...BUFFALO, deliveredQty: "5" }] }),
+    ]);
+
+    expect(summary).toMatchObject({ delivered: 1, skipped: 0, notVisited: 1, extras: 1 });
+    expect(summary.products).toEqual([{ productId: "p-buffalo", label: "Buffalo Milk", qty: 3, unit: "Litre" }]);
+  });
+
   it("totals what was actually delivered", () => {
     const summary = summariseRound([
       customer({ customerId: "c-1", products: [{ ...BUFFALO, deliveredQty: "2" }] }),

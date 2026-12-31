@@ -145,12 +145,23 @@ export type DriverSheetCustomer = {
   // until then; the app shows the Navigate button only once both are set.
   latitude: string | null;
   longitude: string | null;
+  // Set only on an extra delivery (a customer NOT on this route's sequence,
+  // see DriverSheetResponse.extras). usualRoute says where they are normally
+  // delivered, e.g. "S09M · MANDEEP"; null when they are on no route.
+  extra?: { usualRoute: string | null } | null;
+  // Extra deliveries another vehicle already made to this customer on the same
+  // date, so the driver doesn't deliver again what someone else gave.
+  elsewhereToday?: Array<{ routeCode: string; vehicleName: string | null; items: string }>;
 };
 
 export type DriverSheetResponse = {
   route: DriverRoute;
   date: string; // YYYY-MM-DD
   customers: DriverSheetCustomer[];
+  // Extra deliveries saved on this route for the date: customers not on its
+  // sequence, delivered by this vehicle. Always saved (never pending), shown
+  // after the regular stops. Absent from older servers.
+  extras?: DriverSheetCustomer[];
   // The city's UPI payee, for building a payment QR on the device. Sent with
   // the sheet so the QR can be produced with no connectivity — only the payee
   // is needed from the server; the amount and note are known locally.
@@ -212,12 +223,32 @@ export type DriverSaveLineRequest = {
   // sent for a skip.
   location?: { latitude: number; longitude: number };
   confirmLocationUpdate?: boolean;
+  // True for an extra delivery: the customer is not on this route's sequence.
+  // Without it such a save is refused. An extra can't be skipped; a driver
+  // takes one back by saving 0 (only the office can remove it).
+  extra?: boolean;
 };
 
 export type DriverSaveLineResponse = {
   ok: true;
   saved: DriverSheetCustomer;
 };
+
+// ---- Extra deliveries: finding a customer who is not on this route ----
+
+export type DriverExtraSearchResult = {
+  customerId: string;
+  customerCode: string;
+  name: string;
+  area: string | null;
+  usualRoute: string | null;
+  // Already on this route's sequence: open their normal stop instead.
+  onThisRoute: boolean;
+  // Already has an extra on this route for the date: open that one.
+  hasExtraToday: boolean;
+};
+
+export type DriverExtraSearchResponse = { results: DriverExtraSearchResult[] };
 
 // ---- Pending dues (bills issued but not yet locked, any past month) ----
 //

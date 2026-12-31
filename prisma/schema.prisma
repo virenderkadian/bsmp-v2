@@ -355,6 +355,16 @@ model DailyRouteEntryLine {
   sequenceNo     Int
   skipped        Boolean                      @default(false)
   remarks        String?
+  // An extra delivery: the customer is NOT on this route's monthly sequence,
+  // but this route's vehicle delivered to them on this date (a one-off, a
+  // morning customer served in the evening, or covering for a vehicle that ran
+  // out). Recorded on the route that actually carried the milk, so that
+  // vehicle's reconciliation balances, and summed into the customer's one
+  // monthly bill like any other line. An office save of the route's grid never
+  // deletes these (they aren't on the grid); only an explicit remove does.
+  // sequenceNo is 0 for these. Partial index on customerId lives in the
+  // migration (Prisma can't express WHERE on an index).
+  isExtra        Boolean                      @default(false)
   createdAt      DateTime                     @default(now())
   updatedAt      DateTime                     @updatedAt
   entry          DailyRouteEntry              @relation(fields: [entryId], references: [id])

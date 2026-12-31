@@ -8,6 +8,7 @@ import { getCurrentCityId } from "@/lib/current-city";
 import { logAudit } from "@/lib/audit";
 import { deliverySignature } from "@/lib/daily-entry-diff";
 import { ABSENT_SIGNATURE, checkFrozenBillGuard, updateRecentOrderCache } from "@/lib/daily-entry-guard";
+import { removeExtraLine, saveExtraLine, searchExtraCustomers, type ExtraSearchResult } from "@/lib/extra-deliveries";
 
 export type DailyEntryActionState = {
   status: "idle" | "success" | "error";
@@ -129,8 +130,8 @@ export async function saveDailyEntry(
       };
     }
 
-    // Daily entry is destructive on save (deletes and rebuilds every line for
-    // this route+date), but a bill generated from this month's entries is a
+    // Daily entry is destructive on save (deletes and rebuilds every submitted
+    // customer's line for this route+date), but a bill generated from this month's entries is a
     // frozen snapshot with no link back to the source rows — if a resave
     // changed what was delivered, the bill's totals would stay while the trail
     // beneath them silently shifted. So we guard, but per-customer: block only
@@ -160,10 +161,8 @@ export async function saveDailyEntry(
       return { status: "error", message: "Route not found in this city." };
     }
 
-    // Read what's currently stored BEFORE the guard runs. Saving rebuilds the
-    // whole route+date, so a customer present here and absent from the
-    // submission is about to have their delivery deleted — and they have to be
-    // checked too, not just the ones being written.
+    // Read what's currently stored BEFORE the guard runs, so each submitted
+    // customer's delivery can be compared with what it replaces.
     const stored = await prisma.dailyRouteEntry.findUnique({
       where: {
         routeId_entryDate: {
@@ -184,13 +183,11 @@ export async function saveDailyEntry(
       },
     });
 
-    // Everyone this save could affect: being written, or being removed.
-    const affectedCustomerIds = [
-      ...new Set([
-        ...parsed.data.lines.map((line) => line.customerId),
-        ...(stored?.lines.map((line) => line.customerId) ?? []),
-      ]),
-    ];
+    // Everyone this save could affect: only the customers being written. A
+    // stored line for a customer who is not on the grid (an extra delivery, or
+    // someone since removed from the sequence) is left exactly as it is below,
+    // so it cannot change and is not checked.
+    const affectedCustomerIds = [...new Set(parsed.data.lines.map((line) => line.customerId))];
 
     // Matched by CUSTOMER rather than route. A customer running two routes gets
     // one combined bill, issued against whichever route is flagged billsHere,
@@ -284,13 +281,21 @@ export async function saveDailyEntry(
         },
       });
 
+      // Only the submitted customers' lines are rebuilt. Lines for anyone not
+      // on the grid are kept and marked as extra deliveries: deleting them
+      // used to silently drop a real delivery whenever a customer had been
+      // taken off the sequence after it was saved.
+      const submittedIds = new Set(parsed.data.lines.map((line) => line.customerId));
+      const replacedLines = entry.lines.filter((line) => submittedIds.has(line.customerId));
+      const keptLines = entry.lines.filter((line) => !submittedIds.has(line.customerId));
+
       // Captured before the delete below, so a resave can tell "this
       // product was already 0 (or absent) and still is" — skip storing it —
       // apart from "this product had a real quantity before and is being
       // corrected to 0 now" — keep that as an explicit row rather than
       // letting the correction silently vanish.
       const previousQtyByCustomerProduct = new Map<string, number>();
-      entry.lines.forEach((line) => {
+      replacedLines.forEach((line) => {
         line.productEntries.forEach((productEntry) => {
           previousQtyByCustomerProduct.set(
             `${line.customerId}:${productEntry.productId}`,
@@ -299,19 +304,26 @@ export async function saveDailyEntry(
         });
       });
 
-      if (entry.lines.length > 0) {
+      if (replacedLines.length > 0) {
         await tx.dailyRouteEntryLineProduct.deleteMany({
           where: {
             lineId: {
-              in: entry.lines.map((line) => line.id),
+              in: replacedLines.map((line) => line.id),
             },
           },
         });
 
         await tx.dailyRouteEntryLine.deleteMany({
           where: {
-            entryId: entry.id,
+            id: { in: replacedLines.map((line) => line.id) },
           },
+        });
+      }
+
+      if (keptLines.length > 0) {
+        await tx.dailyRouteEntryLine.updateMany({
+          where: { id: { in: keptLines.map((line) => line.id) }, isExtra: false },
+          data: { isExtra: true, sequenceNo: 0 },
         });
       }
 
@@ -557,6 +569,100 @@ export async function revertMonthBillsToDraft(
       status: "success",
       message: `${result.count} bill${result.count === 1 ? "" : "s"} reverted to Draft. You can edit and save now.`,
     };
+  } catch (error) {
+    return { status: "error", message: getKnownErrorMessage(error) };
+  }
+}
+
+// ---- Extra deliveries (customers not on this route's sequence) ----
+//
+// Edited one customer at a time, outside the grid save, so an extra can never
+// be lost or rewritten by saving the route. Same city and bill-lock rules as
+// the driver app (see src/lib/extra-deliveries.ts).
+
+export type ExtraSearchState = { status: "ok"; results: ExtraSearchResult[] } | { status: "error"; message: string };
+
+async function routeInCity(routeId: string, cityId: string) {
+  return prisma.route.findFirst({ where: { id: routeId, cityId }, select: { id: true, code: true, vehicleId: true } });
+}
+
+export async function searchExtraCustomersAction(routeId: string, entryDate: string, query: string): Promise<ExtraSearchState> {
+  try {
+    const cityId = await getCurrentCityId();
+    if (!(await routeInCity(routeId, cityId))) return { status: "error", message: "Route not found in this city." };
+    return { status: "ok", results: await searchExtraCustomers({ cityId, routeId, date: entryDate, query }) };
+  } catch (error) {
+    return { status: "error", message: getKnownErrorMessage(error) };
+  }
+}
+
+const extraSaveSchema = z.object({
+  routeId: z.string().uuid(),
+  entryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose a valid date."),
+  customerId: z.string().uuid(),
+  products: z.array(productLineSchema).max(100),
+});
+
+export async function saveExtraDeliveryAction(input: {
+  routeId: string;
+  entryDate: string;
+  customerId: string;
+  products: Array<{ productId: string; quantity: number; rateSnapshot: number }>;
+}): Promise<DailyEntryActionState> {
+  const parsed = extraSaveSchema.safeParse(input);
+  if (!parsed.success) return { status: "error", message: parsed.error.issues[0]?.message };
+
+  try {
+    const cityId = await getCurrentCityId();
+    const route = await routeInCity(parsed.data.routeId, cityId);
+    if (!route) return { status: "error", message: "Route not found in this city." };
+
+    const result = await saveExtraLine({
+      cityId,
+      routeId: route.id,
+      date: parsed.data.entryDate,
+      customerId: parsed.data.customerId,
+      products: parsed.data.products,
+      createVehicleId: route.vehicleId,
+      createSyncStatus: "DRAFT",
+    });
+    if (!result.ok) return { status: "error", message: result.error };
+
+    await logAudit(prisma, {
+      cityId,
+      entityType: "DailyRouteEntry",
+      action: "SAVE_EXTRA",
+      summary: `Saved extra delivery on route ${route.code} for ${parsed.data.entryDate}`,
+      after: { routeId: route.id, entryDate: parsed.data.entryDate, customerId: parsed.data.customerId, products: parsed.data.products },
+    });
+    revalidatePath("/daily-entry");
+    return { status: "success", message: "Extra delivery saved." };
+  } catch (error) {
+    return { status: "error", message: getKnownErrorMessage(error) };
+  }
+}
+
+export async function removeExtraDeliveryAction(input: { routeId: string; entryDate: string; customerId: string }): Promise<DailyEntryActionState> {
+  const parsed = extraSaveSchema.omit({ products: true }).safeParse(input);
+  if (!parsed.success) return { status: "error", message: parsed.error.issues[0]?.message };
+
+  try {
+    const cityId = await getCurrentCityId();
+    const route = await routeInCity(parsed.data.routeId, cityId);
+    if (!route) return { status: "error", message: "Route not found in this city." };
+
+    const result = await removeExtraLine({ cityId, routeId: route.id, date: parsed.data.entryDate, customerId: parsed.data.customerId });
+    if (!result.ok) return { status: "error", message: result.error };
+
+    await logAudit(prisma, {
+      cityId,
+      entityType: "DailyRouteEntry",
+      action: "REMOVE_EXTRA",
+      summary: `Removed extra delivery on route ${route.code} for ${parsed.data.entryDate}`,
+      after: { routeId: route.id, entryDate: parsed.data.entryDate, customerId: parsed.data.customerId },
+    });
+    revalidatePath("/daily-entry");
+    return { status: "success", message: "Extra delivery removed." };
   } catch (error) {
     return { status: "error", message: getKnownErrorMessage(error) };
   }

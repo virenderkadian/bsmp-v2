@@ -20,11 +20,17 @@ export type RoundSummary = {
   // deliberately exclude them — without this the figures would just look
   // quietly low, with nothing on screen explaining why.
   notVisited: number;
+  // Saved extra deliveries (customers not on this route). Counted apart from
+  // the stops above, but their products ARE in the totals: this vehicle
+  // carried and delivered that milk.
+  extras: number;
   products: RoundProductTotal[];
 };
 
 export function summariseRound(customers: DriverSheetCustomer[]): RoundSummary {
   const totals = new Map<string, RoundProductTotal>();
+
+  const stops = customers.filter((customer) => !customer.extra);
 
   customers.forEach((customer) => {
     if (!customer.saved || customer.skipped) {
@@ -46,9 +52,10 @@ export function summariseRound(customers: DriverSheetCustomer[]): RoundSummary {
   });
 
   return {
-    delivered: customers.filter((customer) => customer.saved && !customer.skipped).length,
-    skipped: customers.filter((customer) => customer.saved && customer.skipped).length,
-    notVisited: customers.filter((customer) => !customer.saved).length,
+    delivered: stops.filter((customer) => customer.saved && !customer.skipped).length,
+    skipped: stops.filter((customer) => customer.saved && customer.skipped).length,
+    notVisited: stops.filter((customer) => !customer.saved).length,
+    extras: customers.filter((customer) => customer.extra && customer.saved).length,
     products: [...totals.values()],
   };
 }

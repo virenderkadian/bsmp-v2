@@ -200,7 +200,8 @@ describe("driver sheet city isolation (dev DB)", () => {
   });
 });
 
-describe("saveDriverLine location backfill (dev DB)", () => {
+// Two full saves per test against the remote dev DB run ~6s, past vitest's 5s default.
+describe("saveDriverLine location backfill (dev DB)", { timeout: 30_000 }, () => {
   it("captures location on the first non-skipped save and never overwrites it on later saves", async () => {
     await rawPrisma.customer.update({ where: { id: customerId }, data: { latitude: null, longitude: null } });
 

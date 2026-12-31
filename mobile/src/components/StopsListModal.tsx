@@ -21,6 +21,7 @@ export function StopsListModal({
   currentIndex,
   statusOf,
   onSelect,
+  onSearchAll,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -28,6 +29,9 @@ export function StopsListModal({
   currentIndex: number;
   statusOf: (customer: DriverSheetCustomer) => { tone: "delivered" | "skipped" | "pending"; label: string };
   onSelect: (index: number) => void;
+  // Search the whole city for a customer not on this route (an extra delivery).
+  // Absent when extras can't be added (a previous cycle).
+  onSearchAll?: () => void;
 }) {
   const colors = useColors();
   const [search, setSearch] = useState("");
@@ -78,7 +82,7 @@ export function StopsListModal({
               No matching customers.
             </Text>
           ) : (
-            filtered.map((customer) => {
+            filtered.map((customer, position) => {
               const index = customers.findIndex((entry) => entry.customerId === customer.customerId);
               const isCurrent = index === currentIndex;
               const status = statusOf(customer);
@@ -87,9 +91,16 @@ export function StopsListModal({
                 .map((product) => `${productShortLabel(product)} ${product.deliveredQty}`)
                 .join(" · ");
 
+              const firstExtra = Boolean(customer.extra) && !filtered[position - 1]?.extra;
+
               return (
+                <View key={customer.customerId}>
+                {firstExtra ? (
+                  <Text style={{ color: colors.inkFaint, fontSize: 11, fontWeight: "700", letterSpacing: 1.2, textTransform: "uppercase", marginTop: 16, marginBottom: 4 }}>
+                    Extra deliveries
+                  </Text>
+                ) : null}
                 <Pressable
-                  key={customer.customerId}
                   onPress={() => onSelect(index)}
                   style={({ pressed }) => ({
                     flexDirection: "row",
@@ -106,7 +117,7 @@ export function StopsListModal({
                 >
                   <View style={{ flex: 1, paddingRight: 10 }}>
                     <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>
-                      {customer.sequenceNo}. {customer.name}
+                      {customer.extra ? "Extra · " : `${customer.sequenceNo}. `}{customer.name}
                     </Text>
                     {summary || customer.area ? (
                       <Text style={{ color: colors.inkFaint, fontSize: 12.5, marginTop: 2 }}>{summary || customer.area}</Text>
@@ -114,9 +125,26 @@ export function StopsListModal({
                   </View>
                   <Chip label={isCurrent ? "Now" : status.label} tone={isCurrent ? "brand" : status.tone} />
                 </Pressable>
+                </View>
               );
             })
           )}
+          {onSearchAll ? (
+            <Pressable
+              onPress={onSearchAll}
+              style={({ pressed }) => ({
+                marginTop: 18,
+                paddingVertical: 13,
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: colors.brand,
+                alignItems: "center",
+                opacity: pressed ? 0.7 : 1,
+              })}
+            >
+              <Text style={{ color: colors.brand, fontSize: 14, fontWeight: "800" }}>Not on your route? Search all customers</Text>
+            </Pressable>
+          ) : null}
         </ScrollView>
     </SafeModal>
   );

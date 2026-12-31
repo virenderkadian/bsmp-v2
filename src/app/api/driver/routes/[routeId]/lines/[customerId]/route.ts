@@ -26,6 +26,7 @@ const saveSchema = z.object({
     })
     .optional(),
   confirmLocationUpdate: z.boolean().optional(),
+  extra: z.boolean().optional(),
 });
 
 export function OPTIONS() {
@@ -61,6 +62,7 @@ export async function POST(
     products: parsed.data.products,
     location: parsed.data.location,
     confirmLocationUpdate: parsed.data.confirmLocationUpdate,
+    extra: parsed.data.extra,
   });
 
   if (!result.ok) {

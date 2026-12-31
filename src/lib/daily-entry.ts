@@ -3,6 +3,7 @@ import { getCurrentCityId } from "@/lib/current-city";
 import { withDbTimeout } from "@/lib/db-timeout";
 import { computeModeQuantity, computeQuantityBand } from "@/lib/quantity-baseline";
 import { prisma } from "@/lib/prisma";
+import { getRouteExtraLines } from "@/lib/extra-deliveries";
 
 export type DailyEntryRouteOption = {
   id: string;
@@ -82,6 +83,18 @@ export type DailyEntryOccasionalProduct = {
   defaultRate: string;
 };
 
+// A delivery on this route to a customer who is not on its sequence (see
+// DailyRouteEntryLine.isExtra). Shown in its own section below the grid and
+// edited through its own actions, never through the grid save.
+export type DailyEntryExtraLine = {
+  customerId: string;
+  customerCode: string;
+  customerName: string;
+  customerArea: string | null;
+  usualRoute: string | null;
+  items: Array<{ productId: string; productName: string; unit: string; quantity: string; rate: string }>;
+};
+
 export type DailyEntryPayload = {
   dbConnected: boolean;
   routes: DailyEntryRouteOption[];
@@ -93,6 +106,9 @@ export type DailyEntryPayload = {
   syncStatus: EntrySyncStatus;
   notes: string;
   lines: DailyEntryLineRecord[];
+  extras: DailyEntryExtraLine[];
+  // Every active product, for the extra-delivery form.
+  allProducts: DailyEntryOccasionalProduct[];
   occasionalProducts: DailyEntryOccasionalProduct[];
   error?: string;
 };
@@ -125,6 +141,8 @@ function fallbackPayload(selectedDate?: string, error?: string): DailyEntryPaylo
     error,
     routes: [],
     lines: [],
+    extras: [],
+    allProducts: [],
     occasionalProducts: [],
   };
 }
@@ -186,6 +204,14 @@ export async function getDailyEntryPayload(input?: {
         defaultRate: String(product.defaultRate),
       }));
     const productById = new Map(allProducts.map((product) => [product.id, product]));
+    const productOptions: DailyEntryOccasionalProduct[] = allProducts.map((product) => ({
+      id: product.id,
+      code: product.code,
+      name: product.name,
+      shortName: product.shortName,
+      unit: product.unit,
+      defaultRate: String(product.defaultRate),
+    }));
 
     if (routes.length === 0) {
       return {
@@ -199,6 +225,8 @@ export async function getDailyEntryPayload(input?: {
         syncStatus: "DRAFT",
         notes: "",
         lines: [],
+        extras: [],
+        allProducts: [],
         occasionalProducts: [],
       };
     }
@@ -272,6 +300,10 @@ export async function getDailyEntryPayload(input?: {
       return fallbackPayload(selectedDate, "Unable to load selected route.");
     }
 
+    const extraLines = await withDbTimeout(
+      getRouteExtraLines({ cityId, routeId: routePacket.id, date: selectedDate }),
+      "Daily entry extra deliveries request",
+    );
     const existingEntry = routePacket.entries[0];
     const lineByCustomer = new Map(
       existingEntry?.lines.map((line) => [line.customerId, line]) ?? [],
@@ -412,6 +444,21 @@ export async function getDailyEntryPayload(input?: {
             }),
         };
       }),
+      extras: extraLines.map((line) => ({
+        customerId: line.customerId,
+        customerCode: line.customerCode,
+        customerName: line.customerName,
+        customerArea: line.customerArea,
+        usualRoute: line.usualRoute,
+        items: line.products.map((item) => ({
+          productId: item.productId,
+          productName: productById.get(item.productId)?.name ?? "Unknown product",
+          unit: productById.get(item.productId)?.unit ?? "",
+          quantity: String(item.quantity),
+          rate: String(item.rateSnapshot),
+        })),
+      })),
+      allProducts: productOptions,
       occasionalProducts,
     };
   } catch (error) {

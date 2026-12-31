@@ -6,10 +6,12 @@ import type {
   AdminVehiclesResponse,
   DriverBillDetailResponse,
   DriverDuesResponse,
+  DriverExtraSearchResponse,
   DriverLoginResponse,
   DriverRoutesResponse,
   DriverSaveLineRequest,
   DriverSaveLineResponse,
+  DriverSheetCustomer,
   DriverSheetResponse,
   DriverPaymentRequest,
   DriverPaymentResponse,
@@ -136,6 +138,14 @@ export const api = {
     request<DriverSheetResponse>(
       `/api/driver/routes/${routeId}/sheet?date=${encodeURIComponent(date)}${options.full === false ? "" : "&catalog=full"}`,
     ),
+  // Extra deliveries: customers NOT on this route's sequence. Search the city,
+  // then load one as a stop card; saving goes through saveLine with extra: true.
+  searchExtras: (routeId: string, date: string, query: string) =>
+    request<DriverExtraSearchResponse>(
+      `/api/driver/routes/${routeId}/extras?date=${encodeURIComponent(date)}&q=${encodeURIComponent(query)}`,
+    ),
+  extraCard: (routeId: string, customerId: string, date: string) =>
+    request<DriverSheetCustomer>(`/api/driver/routes/${routeId}/extras/${customerId}?date=${encodeURIComponent(date)}`),
   saveLine: (routeId: string, customerId: string, body: DriverSaveLineRequest) =>
     request<DriverSaveLineResponse>(`/api/driver/routes/${routeId}/lines/${customerId}`, {
       method: "POST",

@@ -18,7 +18,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import type { DriverSaveLineRequest, DriverSheetCustomer, DriverSheetResponse } from "@shared/driver-api-types";
+import type { DriverExtraSearchResult, DriverSaveLineRequest, DriverSheetCustomer, DriverSheetResponse } from "@shared/driver-api-types";
 import { useActiveRoute } from "@/active-route";
 import { EditPrompt } from "@/components/EditPrompt";
 import { api, ApiError } from "@/api";
@@ -29,6 +29,7 @@ import { RouteMapModal } from "@/components/RouteMapModal";
 import { SlideToConfirm } from "@/components/SlideToConfirm";
 import { Stepper } from "@/components/Stepper";
 import { StopsListModal } from "@/components/StopsListModal";
+import { ExtraSearchModal } from "@/components/ExtraSearchModal";
 import { openNavigation, resolveLocationForSave } from "@/location";
 import { productShortLabel } from "@/product-label";
 import { summariseRound, summariseRoundCashSales } from "@/round-summary";
@@ -70,6 +71,10 @@ function statusOf(
   customer: DriverSheetCustomer,
   isQueued: boolean,
 ): { tone: "delivered" | "skipped" | "pending"; label: string } {
+  if (customer.extra) {
+    if (!customer.saved) return { tone: "pending", label: "Extra · not saved" };
+    return isQueued ? { tone: "pending", label: "Extra · queued" } : { tone: "delivered", label: "Extra · delivered" };
+  }
   if (!customer.saved) return { tone: "pending", label: "Pending" };
   if (isQueued) return { tone: "pending", label: customer.skipped ? "Skipped · queued" : "Delivered · queued" };
   return customer.skipped ? { tone: "skipped", label: "Skipped" } : { tone: "delivered", label: "Delivered" };
@@ -165,6 +170,8 @@ export default function RunScreen() {
   // the screen or restarting the app.
   const [completed, setCompleted] = useState(false);
   const [stopsListOpen, setStopsListOpen] = useState(false);
+  // Searching the city for a customer not on this route (an extra delivery).
+  const [extraSearchOpen, setExtraSearchOpen] = useState(false);
   const [cashSaleOpen, setCashSaleOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   // Today's cash sales for this route, for the round summary. Local-only data
@@ -203,7 +210,7 @@ export default function RunScreen() {
       // has actually done rather than only what has synced.
       const queued = await getQueueForRoute(routeId);
       const queuedByCustomer = new Map(queued.map((item) => [item.customerId, item]));
-      const customers = result.customers.map((customer) => {
+      const overlay = (customer: DriverSheetCustomer) => {
         const pending = queuedByCustomer.get(customer.customerId);
         return pending
           ? buildOptimisticCustomer(
@@ -213,9 +220,14 @@ export default function RunScreen() {
               pending.request.products,
             )
           : customer;
-      });
+      };
+      // Extra deliveries go after the regular stops, so Previous/Next, the stops
+      // list and the round summary all reach them. A queued extra the server
+      // hasn't seen yet can't be rebuilt here (there's no card for it until it
+      // syncs); it still syncs, and appears once it has.
+      const customers = [...result.customers.map(overlay), ...(result.extras ?? []).map(overlay)];
       setSheet({ ...result, customers });
-      const firstPending = customers.findIndex((customer) => !customer.saved);
+      const firstPending = customers.findIndex((customer) => !customer.saved && !customer.extra);
       setCursor(firstPending >= 0 ? firstPending : 0);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't load this route.");
@@ -271,7 +283,8 @@ export default function RunScreen() {
           .map((product) => product.productId),
       ),
     );
-    setPickerOpen(false);
+    // A blank extra has nothing pre-filled, so the product picker starts open.
+    setPickerOpen(Boolean(customer.extra) && !customer.products.some((product) => Number(product.deliveredQty) > 0));
     setNoteOpen(false);
     setMenuPos(null);
     setRemarks(customer.remarks ?? "");
@@ -286,10 +299,16 @@ export default function RunScreen() {
     return () => clearTimeout(timer);
   }, [snackbar]);
 
-  const total = sheet?.customers.length ?? 0;
-  const done = sheet?.customers.filter((entry) => entry.saved).length ?? 0;
+  // Progress counts the route's own stops only. Extra deliveries come after
+  // them in the list (always saved once added) and never hold a round open.
+  const regularStops = sheet?.customers.filter((entry) => !entry.extra) ?? [];
+  const total = regularStops.length;
+  const done = regularStops.filter((entry) => entry.saved).length;
   const allDone = total > 0 && done === total;
-  const isLastStop = total > 0 && cursor === total - 1;
+  // Everything the driver can page through: the stops, then any extras.
+  const cardCount = sheet?.customers.length ?? 0;
+  const isLastStop = total > 0 && cursor >= total - 1;
+  const canAddExtras = Boolean(sheet) && (!routesInfo || (sheet ? isEditableCycleDate(sheet.route.shift, runDate, routesInfo.cycleDate) : false));
   const routeQueueCount = queuedIds.size;
 
   const commitFinish = async () => {
@@ -302,7 +321,7 @@ export default function RunScreen() {
 
   const finishRoute = () => {
     if (!sheet) return;
-    const pendingStops = sheet.customers.filter((entry) => !entry.saved).length;
+    const pendingStops = sheet.customers.filter((entry) => !entry.saved && !entry.extra).length;
     if (pendingStops > 0) {
       Alert.alert(
         "Finish route?",
@@ -330,7 +349,7 @@ export default function RunScreen() {
   };
 
   const reopen = async () => {
-    const firstPending = sheet?.customers.findIndex((entry) => !entry.saved) ?? -1;
+    const firstPending = sheet?.customers.findIndex((entry) => !entry.saved && !entry.extra) ?? -1;
     await reopenAt(firstPending >= 0 ? firstPending : 0);
   };
 
@@ -364,19 +383,20 @@ export default function RunScreen() {
 
   const advance = () => {
     if (!sheet) return;
-    const after = sheet.customers.findIndex((entry, index) => index > cursor && !entry.saved);
+    const after = sheet.customers.findIndex((entry, index) => index > cursor && !entry.saved && !entry.extra);
     if (after >= 0) {
       setCursor(after);
       return;
     }
-    const anyPending = sheet.customers.findIndex((entry) => !entry.saved);
+    const anyPending = sheet.customers.findIndex((entry) => !entry.saved && !entry.extra);
     setCursor(anyPending >= 0 ? anyPending : cursor);
   };
 
   const doSave = async (skipped: boolean) => {
     if (!customer || !sheet || !routeId || saving) return;
+    const isExtra = Boolean(customer.extra);
     setSaving(true);
-    setSavingStage(skipped ? "saving" : "location");
+    setSavingStage(skipped || isExtra ? "saving" : "location");
     try {
       // A skip carries no deliverables — the backend already discards
       // products when skipped is true, so send none rather than whatever
@@ -393,7 +413,10 @@ export default function RunScreen() {
       // Backfills silently if the customer has no saved location yet; if they
       // do and this fix is clearly off (see resolveLocationForSave), prompts the driver before agreeing to
       // move it. Skipped visits never touch location at all.
-      const locationFields = skipped ? {} : await resolveLocationForSave(customer.customerId, customer.latitude, customer.longitude);
+      // Not for an extra: the customer belongs to another route, and this stop
+      // isn't where their saved location should come from.
+      const locationFields =
+        skipped || isExtra ? {} : await resolveLocationForSave(customer.customerId, customer.latitude, customer.longitude);
       setSavingStage("saving");
       const request: DriverSaveLineRequest = {
         date: runDate,
@@ -401,6 +424,7 @@ export default function RunScreen() {
         remarks: remarks.trim() || undefined,
         products,
         ...locationFields,
+        ...(isExtra ? { extra: true } : {}),
       };
 
       let queued = false;
@@ -454,10 +478,12 @@ export default function RunScreen() {
 
       setSnackbar({
         index: cursor,
-        label: `${skipped ? "Skipped" : "Delivered"}${queued ? " (offline, will sync)" : ""}`,
+        label: `${isExtra ? "Extra saved" : skipped ? "Skipped" : "Delivered"}${queued ? " (offline, will sync)" : ""}`,
       });
       setEditMode(false); // freshly saved — lock again even if we don't move (e.g. last stop)
-      advance();
+      // An extra stays on screen so the driver sees it saved; the regular
+      // round carries on from Previous/Next or the stops list.
+      if (!isExtra) advance();
       // Progress just changed (and may have just hit 100%) — let the pill and
       // the route-start guard pick that up without waiting for their poll.
       refreshActiveRoute();
@@ -468,6 +494,38 @@ export default function RunScreen() {
       setSavingStage(null);
     }
   };
+
+  // A customer chosen from the city search. On this route already (or already
+  // added as an extra today): jump to that card. Otherwise load a blank extra
+  // card, add it after the stops and open it.
+  const pickExtra = async (result: DriverExtraSearchResult) => {
+    setExtraSearchOpen(false);
+    if (!sheet || !routeId) return;
+    const existing = sheet.customers.findIndex((entry) => entry.customerId === result.customerId);
+    if (existing >= 0) {
+      setCursor(existing);
+      return;
+    }
+    try {
+      setError(null);
+      const card = await api.extraCard(routeId, result.customerId, runDate);
+      setSheet((prev) => (prev ? { ...prev, customers: [...prev.customers, card] } : prev));
+      setCursor(sheet.customers.length);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't open that customer. Try again.");
+    }
+  };
+
+  // Backs out of an extra that was picked but never saved. Nothing reached the
+  // server, so it simply comes off the list.
+  const cancelExtra = () => {
+    if (!customer?.extra || customer.saved) return;
+    const id = customer.customerId;
+    setSheet((prev) => (prev ? { ...prev, customers: prev.customers.filter((entry) => entry.customerId !== id) } : prev));
+    setCursor((current) => Math.max(0, current - 1));
+  };
+
+  const openExtraSearch = () => setExtraSearchOpen(true);
 
   const header = (
     <>
@@ -504,9 +562,11 @@ export default function RunScreen() {
             <Text style={{ color: colors.inkFaint, fontSize: 12 }}>
               {completed
                 ? `Finished · ${done} of ${total} stops`
-                : customer
-                  ? `Stop ${cursor + 1} of ${total}`
-                  : `${done} of ${total} done`}
+                : customer?.extra
+                  ? "Extra delivery"
+                  : customer
+                    ? `Stop ${cursor + 1} of ${total}`
+                    : `${done} of ${total} done`}
             </Text>
           ) : null}
         </View>
@@ -547,7 +607,25 @@ export default function RunScreen() {
             <Ionicons name="map-outline" size={20} color={colors.ink} />
           </Pressable>
         ) : null}
-        {sheet && total > 0 && !completed ? (
+        {sheet && canAddExtras && !completed ? (
+          <Pressable
+            onPress={openExtraSearch}
+            accessibilityLabel="Add extra delivery"
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 11,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface,
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <Ionicons name="person-add-outline" size={19} color={colors.ink} />
+          </Pressable>
+        ) : null}
+        {sheet && cardCount > 0 && !completed ? (
           <Pressable
             onPress={() => setStopsListOpen(true)}
             style={{
@@ -618,7 +696,7 @@ export default function RunScreen() {
   // Round complete — ONLY when the driver explicitly finished it. Reaching
   // done === total no longer ends the round on its own (see `completed`).
   if (completed || !customer) {
-    const { delivered, skipped, notVisited, products: totals } = summariseRound(sheet.customers);
+    const { delivered, skipped, notVisited, extras: extraCount, products: totals } = summariseRound(sheet.customers);
     // Already scoped to this session by getCashSaleEntries — no date filter
     // here, which would also have wrongly dropped a sale recorded just after
     // midnight on a round that started the previous day.
@@ -654,14 +732,15 @@ export default function RunScreen() {
               value={String(skipped)}
               color={colors.skipped}
               colors={colors}
-              last={notVisited === 0}
+              last={notVisited === 0 && extraCount === 0}
             />
             {/* Shown only when there are any. The totals below count saved
                 stops only, so a round finished early would otherwise just
                 read low with nothing saying why. */}
             {notVisited > 0 ? (
-              <Row label="Not visited" value={String(notVisited)} color={colors.inkSoft} colors={colors} last />
+              <Row label="Not visited" value={String(notVisited)} color={colors.inkSoft} colors={colors} last={extraCount === 0} />
             ) : null}
+            {extraCount > 0 ? <Row label="Extra deliveries" value={String(extraCount)} color={colors.delivered} colors={colors} last /> : null}
           </Card>
           {cashSaleTotals.length > 0 ? (
             <>
@@ -966,6 +1045,25 @@ export default function RunScreen() {
               ) : null}
             </View>
           </View>
+          {customer.extra ? (
+            <View style={{ marginTop: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: radius.md, backgroundColor: colors.brandTint }}>
+              <Text style={{ color: colors.brand, fontSize: 12.5, fontWeight: "800" }}>EXTRA · not on this route</Text>
+              <Text style={{ color: colors.inkSoft, fontSize: 12.5, marginTop: 2 }}>
+                Usually: {customer.extra.usualRoute ?? "not on any route"}
+              </Text>
+            </View>
+          ) : null}
+          {customer.elsewhereToday && customer.elsewhereToday.length > 0 ? (
+            <View style={{ marginTop: 8, flexDirection: "row", gap: 6, paddingVertical: 8, paddingHorizontal: 10, borderRadius: radius.md, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+              <Ionicons name="information-circle-outline" size={16} color={colors.inkSoft} style={{ marginTop: 1 }} />
+              <Text style={{ flex: 1, color: colors.inkSoft, fontSize: 12.5 }}>
+                Also got today:{" "}
+                {customer.elsewhereToday
+                  .map((note) => `${note.items} from ${note.vehicleName ?? note.routeCode}`)
+                  .join("; ")}
+              </Text>
+            </View>
+          ) : null}
           </View>
 
           <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 5 }} />
@@ -973,7 +1071,9 @@ export default function RunScreen() {
           {customer.products.length === 0 ? (
             <Text style={{ color: colors.inkFaint, fontSize: 13 }}>No deliverables set for this customer.</Text>
           ) : shownProducts.length === 0 ? (
-            <Text style={{ color: colors.inkFaint, fontSize: 13 }}>No usual order for this customer.</Text>
+            <Text style={{ color: colors.inkFaint, fontSize: 13 }}>
+              {customer.extra ? "Add what you delivered below." : "No usual order for this customer."}
+            </Text>
           ) : (
             shownProducts.map((product, index) => (
               <View
@@ -1294,7 +1394,36 @@ export default function RunScreen() {
             half of the card — including the controls a driver reaches for
             without looking. The zone keeps its size either way. */}
         <View style={{ marginTop: 14, minHeight: ACTION_ZONE_HEIGHT, justifyContent: "center" }}>
-          {canEdit ? (
+          {canEdit && customer.extra ? (
+            // An extra was never an expected stop, so there's nothing to skip.
+            // A driver takes one back by saving 0; only the office can remove it.
+            <View style={{ gap: 10 }}>
+              <SlideToConfirm
+                direction="right"
+                tone="delivered"
+                label="Slide to deliver"
+                resetKey={customer.customerId}
+                disabled={saving}
+                onConfirm={() => doSave(false)}
+              />
+              {!customer.saved ? (
+                <Pressable
+                  onPress={cancelExtra}
+                  disabled={saving}
+                  style={({ pressed }) => ({
+                    paddingVertical: 14,
+                    borderRadius: radius.md,
+                    borderWidth: 1,
+                    borderColor: colors.borderStrong,
+                    alignItems: "center",
+                    opacity: pressed ? 0.7 : 1,
+                  })}
+                >
+                  <Text style={{ color: colors.inkSoft, fontSize: 14, fontWeight: "700" }}>Cancel</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : canEdit ? (
             <View style={{ gap: 10 }}>
               <SlideToConfirm
                 direction="right"
@@ -1372,8 +1501,8 @@ export default function RunScreen() {
             </View>
           </Pressable>
           <Pressable
-            onPress={() => setCursor((current) => Math.min(total - 1, current + 1))}
-            disabled={cursor >= total - 1}
+            onPress={() => setCursor((current) => Math.min(cardCount - 1, current + 1))}
+            disabled={cursor >= cardCount - 1}
             style={({ pressed }) => ({
               flex: 1,
               paddingVertical: 13,
@@ -1382,7 +1511,7 @@ export default function RunScreen() {
               borderColor: colors.borderStrong,
               backgroundColor: colors.surface,
               alignItems: "center",
-              opacity: cursor >= total - 1 ? 0.4 : pressed ? 0.7 : 1,
+              opacity: cursor >= cardCount - 1 ? 0.4 : pressed ? 0.7 : 1,
             })}
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
@@ -1480,7 +1609,26 @@ export default function RunScreen() {
           setCursor(index);
           setStopsListOpen(false);
         }}
+        onSearchAll={
+          canAddExtras
+            ? () => {
+                setStopsListOpen(false);
+                // iOS drops a modal opened while another is still closing.
+                setTimeout(openExtraSearch, Platform.OS === "ios" ? 450 : 0);
+              }
+            : undefined
+        }
       />
+
+      {routeId ? (
+        <ExtraSearchModal
+          visible={extraSearchOpen}
+          onClose={() => setExtraSearchOpen(false)}
+          routeId={routeId}
+          date={runDate}
+          onPick={(result) => void pickExtra(result)}
+        />
+      ) : null}
 
       <CashSaleModal
         visible={cashSaleOpen}

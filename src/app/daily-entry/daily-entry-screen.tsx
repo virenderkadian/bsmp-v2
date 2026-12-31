@@ -13,6 +13,7 @@ import {
   type DoorstepPaymentTarget,
 } from "@/app/daily-entry/doorstep-payment-dialog";
 import { FastDailyEntry } from "@/app/daily-entry/fast-entry";
+import { ExtraDeliveriesPanel } from "@/app/daily-entry/extra-deliveries-panel";
 import { PrimaryButton, SecondaryButton } from "@/components/admin/buttons";
 import { Dialog } from "@/components/admin/dialog";
 import { IconButton } from "@/components/admin/icon-button";
@@ -1148,6 +1149,16 @@ export function DailyEntryScreen({ payload }: { payload: DailyEntryPayload }) {
       {/* Outside the form above: nesting one form in another is invalid, and a
           payment has to save on its own — never lost because the sheet failed
           validation, never re-sent when the sheet is saved again. */}
+      {payload.selectedRouteId ? (
+        <ExtraDeliveriesPanel
+          key={`${payload.selectedRouteId}:${payload.selectedDate}`}
+          routeId={payload.selectedRouteId}
+          entryDate={payload.selectedDate}
+          extras={payload.extras}
+          products={payload.allProducts}
+        />
+      ) : null}
+
       <DoorstepPaymentDialog
         target={payingCustomer}
         routeId={payload.selectedRouteId}
