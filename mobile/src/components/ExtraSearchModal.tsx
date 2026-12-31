@@ -49,7 +49,7 @@ export function ExtraSearchModal({
       } finally {
         if (current === seq.current) setLoading(false);
       }
-    }, 300);
+    }, 1000);
     return () => clearTimeout(timer);
   }, [query, visible, routeId, date]);
 
