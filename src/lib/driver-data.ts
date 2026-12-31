@@ -1,6 +1,6 @@
 import { getLedgerForCustomers } from "@/lib/bill-ledger";
-import { customersOwing, outstandingOnBill } from "@/lib/customer-dues";
-import { loadDues } from "@/lib/dues-data";
+import { customersOwingIncludingOffRoute, outstandingOnBill } from "@/lib/customer-dues";
+import { findOffRouteCandidates, loadDues } from "@/lib/dues-data";
 import { prisma } from "@/lib/prisma";
 import { updateRecentOrderCache } from "@/lib/daily-entry-guard";
 import { classifyRecentOrder, type RecentEntry, type RecentOrderSuggestion } from "@/lib/driver-suggestion";
@@ -781,15 +781,21 @@ export async function getDriverDues(vehicleId: string, cityId: string): Promise<
   // Who might owe: customers with an unpaid issued bill on one of this
   // vehicle's routes. Whether they really do is decided below from their
   // LATEST bill (see customer-dues.ts) — not from every unpaid month.
-  const candidateRows = await prisma.monthlyBill.findMany({
-    where: { route: { vehicleId, cityId, isActive: true }, status: "GENERATED", closingBalance: { gt: 0 } },
-    select: { customerId: true },
-    distinct: ["customerId"],
-  });
-  if (candidateRows.length === 0) {
+  // Plus customers on no route any more whose last bill (on this vehicle) is
+  // LOCKED but unpaid: no later bill will ever carry it, so it is collected
+  // from that bill (see customer-dues.ts offRouteDue).
+  const [candidateRows, offRouteIds] = await Promise.all([
+    prisma.monthlyBill.findMany({
+      where: { route: { vehicleId, cityId, isActive: true }, status: "GENERATED", closingBalance: { gt: 0 } },
+      select: { customerId: true },
+      distinct: ["customerId"],
+    }),
+    findOffRouteCandidates(cityId, { vehicleId, statuses: ["LOCKED"] }),
+  ]);
+  const customerIds = [...new Set([...candidateRows.map((row) => row.customerId), ...offRouteIds])];
+  if (customerIds.length === 0) {
     return { routes: [], grandTotalOutstanding: "0.00", customerCount: 0, upi };
   }
-  const customerIds = candidateRows.map((row) => row.customerId);
 
   // Each customer's latest issued bill and their ledger totals, one row each
   // (dues-data.ts) — not every bill they ever had.
@@ -806,7 +812,7 @@ export async function getDriverDues(vehicleId: string, cityId: string): Promise<
 
   // Only this vehicle's customers: the latest bill must sit on one of its
   // active routes. One entry per customer — under their billing route.
-  const owing = [...customersOwing(issued, payments).entries()].filter(([, due]) => {
+  const owing = [...customersOwingIncludingOffRoute(issued, payments).entries()].filter(([, due]) => {
     const route = routeById.get(due.bill.routeId);
     return route?.vehicleId === vehicleId && route.isActive;
   });
@@ -840,6 +846,7 @@ export async function getDriverDues(vehicleId: string, cityId: string): Promise<
             sequenceNo: sequenceByKey.get(`${routeId}:${customerId}`) ?? null,
             totalOutstanding: due.outstanding.toFixed(2),
             bills: [{ billId: due.bill.billId, month: due.bill.month, outstanding: due.outstanding.toFixed(2) }],
+            offRoute: due.offRoute === true,
           };
         })
         .sort((a, b) => {

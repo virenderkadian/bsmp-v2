@@ -155,6 +155,11 @@ export default function DuesScreen() {
                       <Text style={{ color: colors.ink, fontSize: 14.5, fontWeight: "700" }} numberOfLines={1}>
                         {customer.customerName}
                       </Text>
+                      {customer.offRoute ? (
+                        <View style={{ alignSelf: "flex-start", marginTop: 3, paddingVertical: 2, paddingHorizontal: 8, borderRadius: 999, backgroundColor: colors.skippedTint }}>
+                          <Text style={{ color: colors.skipped, fontSize: 11.5, fontWeight: "800" }}>Not on any route</Text>
+                        </View>
+                      ) : null}
                       <Text style={{ color: colors.inkFaint, fontSize: 12, marginTop: 1 }}>
                         {customer.customerCode}
                         {customer.bills.length > 1

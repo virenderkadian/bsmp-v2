@@ -1,6 +1,6 @@
 import "server-only";
-import { customersOwing } from "@/lib/customer-dues";
-import { loadDues } from "@/lib/dues-data";
+import { customersOwingIncludingOffRoute } from "@/lib/customer-dues";
+import { findOffRouteCandidates, loadDues } from "@/lib/dues-data";
 import { withDbTimeout } from "@/lib/db-timeout";
 import { prisma } from "@/lib/prisma";
 
@@ -8,6 +8,9 @@ import { prisma } from "@/lib/prisma";
 // driver app's dues screen and the WhatsApp reminders (customer-dues.ts), so the card total,
 // the list and those screens always agree. This is the position as of now, not as of the date
 // picked on the dashboard: a past balance cannot be rebuilt from the bills kept.
+//
+// Customers who are on no route any more are included even when their last
+// bill is LOCKED (no later bill will carry it), flagged offRoute.
 export type OutstandingCustomer = {
   customerId: string;
   customerCode: string;
@@ -17,22 +20,26 @@ export type OutstandingCustomer = {
   vehicleId: string;
   vehicleLabel: string;
   outstanding: number;
+  offRoute: boolean;
 };
 
 export async function getOutstandingCustomers(cityId: string): Promise<{ rows: OutstandingCustomer[]; total: number }> {
-  const candidateRows = await withDbTimeout(
-    prisma.monthlyBill.findMany({
-      where: { route: { cityId, isActive: true }, status: "GENERATED", closingBalance: { gt: 0 } },
-      select: { customerId: true },
-      distinct: ["customerId"],
-    }),
+  const [candidateRows, offRouteIds] = await withDbTimeout(
+    Promise.all([
+      prisma.monthlyBill.findMany({
+        where: { route: { cityId, isActive: true }, status: "GENERATED", closingBalance: { gt: 0 } },
+        select: { customerId: true },
+        distinct: ["customerId"],
+      }),
+      findOffRouteCandidates(cityId, { statuses: ["LOCKED"] }),
+    ]),
     "Loading customers who owe",
     15_000,
   );
-  if (candidateRows.length === 0) {
+  const customerIds = [...new Set([...candidateRows.map((row) => row.customerId), ...offRouteIds])];
+  if (customerIds.length === 0) {
     return { rows: [], total: 0 };
   }
-  const customerIds = candidateRows.map((row) => row.customerId);
 
   // Each customer's latest issued bill and their ledger totals, one row each
   // (dues-data.ts) — not every bill they ever had.
@@ -60,7 +67,7 @@ export async function getOutstandingCustomers(cityId: string): Promise<{ rows: O
 
   const rows: OutstandingCustomer[] = [];
   let total = 0;
-  for (const [customerId, due] of customersOwing(issued, payments)) {
+  for (const [customerId, due] of customersOwingIncludingOffRoute(issued, payments)) {
     const route = routeInfo.get(due.bill.routeId);
     const customer = customerById.get(customerId);
     // The billing route must still be running, as on the driver dues list.
@@ -75,6 +82,7 @@ export async function getOutstandingCustomers(cityId: string): Promise<{ rows: O
       vehicleId: route.vehicle.id,
       vehicleLabel: route.vehicle.name,
       outstanding: due.outstanding,
+      offRoute: due.offRoute === true,
     });
   }
   rows.sort((a, b) => a.customerCode.localeCompare(b.customerCode, undefined, { numeric: true }));

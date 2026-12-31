@@ -1175,6 +1175,13 @@ export function MonthlyBillScreen({
             onChange={setActiveTab}
             className="w-fit shrink-0"
           />
+          <Link
+            href="/monthly-bills/off-route"
+            title="Customers on no route any more who still owe on their last bill"
+            className="inline-flex h-10 items-center rounded-md border border-surface-border-strong bg-surface px-3 text-sm font-medium text-text-primary transition-colors hover:border-accent hover:bg-surface-muted"
+          >
+            Not on any route
+          </Link>
           {/* Month stays out of the panel: it is the context you are working
               in rather than a filter, and it reloads the page. */}
           <input

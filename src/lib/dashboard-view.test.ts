@@ -59,7 +59,7 @@ describe("dashboard comparisons", () => {
   });
 
   it("ranks routes by what is owed", () => {
-    const owed = (routeId: string, outstanding: number) => ({ customerId: `${routeId}${outstanding}`, customerCode: "c", customerName: "n", routeId, routeLabel: routeId, vehicleId: "v", vehicleLabel: "v", outstanding });
+    const owed = (routeId: string, outstanding: number) => ({ customerId: `${routeId}${outstanding}`, customerCode: "c", customerName: "n", routeId, routeLabel: routeId, vehicleId: "v", vehicleLabel: "v", outstanding, offRoute: false });
     expect(owedByRoute([owed("a", 10), owed("b", 50), owed("a", 15)])).toMatchObject({ routes: [{ routeId: "b" }, { routeId: "a", total: 25, count: 2 }], biggest: 50, topTen: 75 });
   });
 });

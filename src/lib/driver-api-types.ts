@@ -279,6 +279,9 @@ export type DriverDuesCustomer = {
   sequenceNo: number | null;
   totalOutstanding: string; // sum of bills below
   bills: DriverDuesBill[]; // oldest month first
+  // On no route any more (stopped taking milk); their last bill may be LOCKED.
+  // Optional so an older server's response still type-checks in the app.
+  offRoute?: boolean;
 };
 
 export type DriverDuesRoute = {

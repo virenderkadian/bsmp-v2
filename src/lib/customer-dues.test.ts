@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { customersOwing, outstandingOnBill, type CustomerPayments, type IssuedBill, currentBalance, type BalanceBill } from "@/lib/customer-dues";
+import { customersOwing, customersOwingIncludingOffRoute, offRouteCustomersOwing, outstandingOnBill, type CustomerPayments, type IssuedBill, currentBalance, type BalanceBill } from "@/lib/customer-dues";
 
 const bill = (over: Partial<IssuedBill> & Pick<IssuedBill, "month">): IssuedBill => ({
   billId: `bill-${over.month}`, customerId: "c1", routeId: "r1", status: "GENERATED", paymentAmount: 0, closingBalance: 0, ...over,
@@ -123,5 +123,68 @@ describe("currentBalance (customer profile outstanding)", () => {
   it("can go negative when the customer paid in advance", () => {
     const payments = { totalVerified: 800, lockedPaid: 0 };
     expect(currentBalance([bill({ status: "LOCKED", paymentAmount: 0, closingBalance: 500 })], payments, 0)).toBe(-300);
+  });
+});
+
+describe("customers on no route (customersOwingIncludingOffRoute)", () => {
+  const paid = (totalVerified: number, lockedPaid: number) => new Map<string, CustomerPayments>([["c1", { totalVerified, lockedPaid }]]);
+
+  it("collects a locked bill once the customer is on no route", () => {
+    const owing = customersOwingIncludingOffRoute(
+      [bill({ month: "2026-10", status: "LOCKED", closingBalance: 900, onLaterRoute: false })],
+      none,
+    );
+    expect(owing.get("c1")).toMatchObject({ outstanding: 900, offRoute: true });
+  });
+
+  it("leaves a locked bill alone while the customer is still on a route (the next bill collects it)", () => {
+    const bills = [bill({ month: "2026-11", status: "LOCKED", closingBalance: 900, onLaterRoute: true })];
+    expect(customersOwingIncludingOffRoute(bills, none).size).toBe(0);
+    // Unknown is treated as still on a route, never as owing.
+    expect(customersOwingIncludingOffRoute([bill({ month: "2026-11", status: "LOCKED", closingBalance: 900 })], none).size).toBe(0);
+  });
+
+  it("takes off money received after the lock, never the bill's raw closing balance", () => {
+    // The locked bill froze 300 of the 1,000 received; 500 came in after it.
+    const owing = customersOwingIncludingOffRoute(
+      [bill({ month: "2026-10", status: "LOCKED", paymentAmount: 300, closingBalance: 900, onLaterRoute: false })],
+      paid(800, 300),
+    );
+    expect(owing.get("c1")?.outstanding).toBe(400);
+  });
+
+  it("drops the customer once money received after the lock covers it", () => {
+    const bills = [bill({ month: "2026-10", status: "LOCKED", paymentAmount: 300, closingBalance: 900, onLaterRoute: false })];
+    expect(customersOwingIncludingOffRoute(bills, paid(1200, 300)).size).toBe(0);
+  });
+
+  it("marks a generated bill as off route too, without changing its amount", () => {
+    const owing = customersOwingIncludingOffRoute(
+      [bill({ month: "2026-10", status: "GENERATED", closingBalance: 450, onLaterRoute: false })],
+      none,
+    );
+    expect(owing.get("c1")).toMatchObject({ outstanding: 450, offRoute: true });
+  });
+
+  it("goes by the latest bill only", () => {
+    const owing = customersOwingIncludingOffRoute(
+      [
+        bill({ month: "2026-09", status: "LOCKED", closingBalance: 700, onLaterRoute: false }),
+        bill({ month: "2026-10", status: "LOCKED", closingBalance: 0, onLaterRoute: false }),
+      ],
+      none,
+    );
+    expect(owing.size).toBe(0);
+  });
+
+  it("lists only off-route customers for the office list", () => {
+    const owing = offRouteCustomersOwing(
+      [
+        bill({ customerId: "c1", month: "2026-10", status: "LOCKED", closingBalance: 900, onLaterRoute: false }),
+        bill({ customerId: "c2", billId: "b2", month: "2026-12", status: "GENERATED", closingBalance: 300, onLaterRoute: true }),
+      ],
+      none,
+    );
+    expect([...owing.keys()]).toEqual(["c1"]);
   });
 });

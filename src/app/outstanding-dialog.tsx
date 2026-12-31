@@ -214,6 +214,11 @@ export function OutstandingDialog({
         <p className="text-sm text-text-secondary">
           <span className="font-medium text-text-primary tabular-nums">{shown.length}</span> of{" "}
           <span className="tabular-nums">{customers.length}</span> customers
+          {customers.some((customer) => customer.offRoute) ? (
+            <Link href="/monthly-bills/off-route" className="ml-3 text-xs font-medium text-text-secondary underline-offset-2 hover:text-text-primary hover:underline">
+              Not on any route
+            </Link>
+          ) : null}
           {filtered ? (
             <button type="button" onClick={clearAll} className="ml-3 text-xs font-medium text-text-secondary underline-offset-2 hover:text-text-primary hover:underline">
               Clear filters
@@ -259,7 +264,12 @@ export function OutstandingDialog({
                 <tr key={customer.customerId} className="hover:bg-surface-muted">
                   <td className="border-b border-surface-border py-2.5 pr-3">
                     <div className="font-medium text-text-primary">{customer.customerName}</div>
-                    <div className="text-xs text-text-secondary">{customer.customerCode}</div>
+                    <div className="text-xs text-text-secondary">
+                      {customer.customerCode}
+                      {customer.offRoute ? (
+                        <span className="ml-2 rounded bg-status-warning-bg px-1.5 py-0.5 font-medium text-status-warning-text">Not on any route</span>
+                      ) : null}
+                    </div>
                   </td>
                   <td className="border-b border-surface-border py-2.5 pr-3 text-text-primary">
                     <div>{customer.routeLabel}</div>
