@@ -13,7 +13,7 @@ import { enqueueNotice, isNoticeTemplate, planNoticeAudience } from "@/lib/notif
 import { enqueuePaymentUpdates, modeLabel, planPaymentUpdates } from "@/lib/notifications/payment-updates";
 import { enqueuePaymentReminders, planPaymentReminders } from "@/lib/notifications/reminders";
 import { loadTemplates, saveWording, submitVersion, activateTemplateVersion, type TemplatesState } from "@/lib/notifications/template-admin";
-import { cancelMessages, cancelPending, enqueueMonthlyBills, planMonthlyBills, retryFailed, type SkippedCustomer } from "@/lib/notifications/outbox";
+import { cancelMessages, cancelPending, enqueueMonthlyBills, planMonthlyBills, resendMonthlyBill, retryFailed, type SkippedCustomer } from "@/lib/notifications/outbox";
 import { monthInputToDate } from "@/lib/monthly-route-sequence";
 
 export type WhatsAppActionState = {
@@ -415,6 +415,29 @@ export async function queueBillsAction(billingMonth: string, customerIds: string
     return { status: "queued", message: queuedMessage(result, "bill message"), rows: [], skipped: result.skipped };
   } catch (error) {
     return { status: "error", message: error instanceof Error ? error.message : "Unable to queue bill messages." };
+  }
+}
+
+// Sends one bill on WhatsApp from its own page: again after it went out (the
+// customer lost it, or it never arrived), or for the first time. Same template and
+// rules as the bulk run; the amount is the bill's current balance.
+export async function resendBillAction(billId: string, dueDate: string): Promise<WhatsAppActionState> {
+  try {
+    await requireSendPermission();
+    if (!z.string().uuid().safeParse(billId).success) return { status: "error", message: "Invalid bill." };
+
+    const template = await monthlyBillTemplateInUse();
+    if (template !== "monthly_bill_link_v2") return { status: "error", message: BILL_V2_WAITING };
+
+    const result = await resendMonthlyBill({ cityId: await getCurrentCityId(), billId, template, dueDate });
+    revalidatePath(`/monthly-bills/${billId}`);
+    revalidatePath("/whatsapp");
+    return {
+      status: "success",
+      message: result.resend ? "Bill queued to send again. It goes out with the next send run." : "Bill queued. It goes out with the next send run.",
+    };
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : "Unable to send the bill." };
   }
 }
 

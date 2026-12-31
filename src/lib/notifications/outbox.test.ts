@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@prisma/client";
-import { cancelMessages, enqueueMonthlyBills, getPendingMessages, planMonthlyBills } from "@/lib/notifications/outbox";
+import { cancelMessages, enqueueMonthlyBills, getBillMessageHistory, getPendingMessages, planMonthlyBills, resendMonthlyBill } from "@/lib/notifications/outbox";
 import { claimForZoepact, claimPending, reportOutcomes } from "@/lib/notifications/dispatch";
 import { bulkOptInDeliveryUpdates, bulkOptInUpdates, getConsentSummary, planDeliveryOptIn, planUpdatesOptIn, setCustomerConsent, setDeliveryUpdatesConsent, setUpdatesConsent } from "@/lib/notifications/consent";
 import { enqueuePaymentUpdates, planPaymentUpdates } from "@/lib/notifications/payment-updates";
@@ -188,6 +188,84 @@ describe("enqueueMonthlyBills", () => {
     expect(result.queued).toBe(0);
 
     await db.monthlyBill.update({ where: { id: bills.ok }, data: { status: "GENERATED" } });
+  });
+});
+
+// Each case makes a dozen round trips to the remote dev database.
+describe("sending one bill again", { timeout: 30_000 }, () => {
+  const now = new Date("2026-08-01T06:00:00Z");
+  const resend = (overrides: Partial<Parameters<typeof resendMonthlyBill>[0]> = {}) =>
+    resendMonthlyBill({ cityId, billId: bills.ok, template: "monthly_bill_link_v2", dueDate: "2026-08-10", now, ...overrides });
+  const markSent = (createdAt: Date) =>
+    db.notificationOutbox.updateMany({ where: { customerId: customers.ok }, data: { status: "SENT", sentAt: createdAt, createdAt } });
+
+  it("uses the bill id for a first send, so a later month run does not message the customer again", async () => {
+    expect(await resend()).toEqual({ queued: true, resend: false });
+    const bulk = await enqueueMonthlyBills({ cityId, billingMonth: month, template: "monthly_bill_link_v2", dueDate: "2026-08-10" });
+    expect(bulk).toMatchObject({ queued: 0, alreadyQueued: 1 });
+  });
+
+  it("queues a second message beside a sent one, with the current balance and its own key", async () => {
+    await enqueueMonthlyBills({ cityId, billingMonth: month });
+    await markSent(new Date("2026-07-28T06:00:00Z"));
+    await db.monthlyBill.update({ where: { id: bills.ok }, data: { closingBalance: 1500 } });
+    try {
+      expect(await resend()).toEqual({ queued: true, resend: true });
+      const rows = await db.notificationOutbox.findMany({ where: { customerId: customers.ok }, orderBy: { createdAt: "asc" } });
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toMatchObject({ template: "monthly_bill_link_v2", dedupeKey: `${bills.ok}:resend:1`, status: "PENDING" });
+      expect(rows[1].variables).toMatchObject({ amountDue: "1500", billId: bills.ok, dueDate: "2026-08-10", year: 2026, month: 7 });
+
+      const pending = await getPendingMessages(cityId);
+      expect(pending.find((message) => message.customerCode.includes("-ok-"))?.resend).toBe(true);
+    } finally {
+      await db.monthlyBill.update({ where: { id: bills.ok }, data: { closingBalance: 2340 } });
+    }
+  });
+
+  it("refuses while a message is waiting, and within 10 minutes of a sent one", async () => {
+    await resend();
+    await expect(resend()).rejects.toThrow(/already waiting/);
+
+    await markSent(new Date(now.getTime() - 5 * 60 * 1000));
+    await expect(resend()).rejects.toThrow(/10 minutes/);
+
+    await markSent(new Date(now.getTime() - 11 * 60 * 1000));
+    await expect(resend()).resolves.toMatchObject({ resend: true });
+  });
+
+  it("holds every bulk rule: consent, number, issued bill, this city, a last date", async () => {
+    await expect(resend({ billId: bills.noconsent })).rejects.toThrow(/No WhatsApp consent/);
+    await expect(resend({ billId: bills.nomobile })).rejects.toThrow(/cannot be sent/);
+    await expect(resend({ dueDate: "" })).rejects.toThrow(/last date/);
+    await expect(resend({ dueDate: "2026-07-31" })).rejects.toThrow(/already passed/);
+
+    const otherCity = await db.city.create({ data: { code: `WB${suffix}`, name: `Other City ${suffix}` } });
+    try {
+      await expect(resend({ cityId: otherCity.id })).rejects.toThrow(/generated or locked/);
+    } finally {
+      await db.city.delete({ where: { id: otherCity.id } });
+    }
+
+    await db.monthlyBill.update({ where: { id: bills.ok }, data: { status: "DRAFT" } });
+    try {
+      await expect(resend()).rejects.toThrow(/generated or locked/);
+    } finally {
+      await db.monthlyBill.update({ where: { id: bills.ok }, data: { status: "GENERATED" } });
+    }
+
+    expect(await db.notificationOutbox.count({ where: { customerId: { in: Object.values(customers) } } })).toBe(0);
+  });
+
+  it("shows the bill's history and offers the last date still to come", async () => {
+    await resend();
+    await markSent(new Date("2026-07-30T06:00:00Z"));
+    const history = await getBillMessageHistory(cityId, bills.ok, now);
+    expect(history).toMatchObject({ eligible: true, blockReason: null, recipient: "919812345678", suggestedDueDate: "2026-08-10" });
+    expect(history?.messages).toHaveLength(1);
+
+    const notAllowed = await getBillMessageHistory(cityId, bills.noconsent, now);
+    expect(notAllowed).toMatchObject({ eligible: false, ineligibleReason: "No WhatsApp consent recorded" });
   });
 });
 

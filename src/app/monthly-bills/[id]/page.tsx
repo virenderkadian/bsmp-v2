@@ -10,6 +10,10 @@ import { buildBillPaymentQr } from "@/lib/bill-payment-qr";
 import { getCitySettings } from "@/lib/city-settings";
 import { getCurrentCityId } from "@/lib/current-city";
 import { BillDocument } from "@/app/monthly-bills/bill-document";
+import { BillWhatsAppPanel } from "@/app/monthly-bills/[id]/bill-whatsapp-panel";
+import { getCurrentUser } from "@/lib/current-user";
+import { isNotificationsEnabled } from "@/lib/notifications/config";
+import { getBillMessageHistory } from "@/lib/notifications/outbox";
 
 function billPdfFilename(customerCode: string, billingMonth: Date) {
   const month = new Date(billingMonth).toLocaleDateString("en-IN", { month: "short", year: "numeric" }).replace(" ", "-");
@@ -74,6 +78,10 @@ export default async function MonthlyBillDetailPage({
   const bill = payload.bill;
   // Built for this bill: carries the amount owed and the customer code.
   const qrDataUrl = await buildBillPaymentQr(bill);
+  // Only admins send customer messages, so only they pay for this extra read.
+  const currentUser = await getCurrentUser();
+  const canSend = (currentUser?.role === "ADMIN" || currentUser?.role === "SUPERADMIN") && isNotificationsEnabled();
+  const whatsappHistory = canSend ? await getBillMessageHistory(await getCurrentCityId(), bill.id) : null;
   const pdfFilename = billPdfFilename(bill.customerCode, bill.billingMonth);
 
   return (
@@ -103,6 +111,8 @@ export default async function MonthlyBillDetailPage({
             <span className="text-sm text-text-secondary">{bill.customerMobile}</span>
           ) : null}
         </div>
+
+        {whatsappHistory ? <BillWhatsAppPanel billId={bill.id} history={whatsappHistory} /> : null}
       </div>
 
       <div className="mt-4 print:mt-0">

@@ -7,6 +7,7 @@ import { normalizeIndianMobile } from "@/lib/notifications/phone";
 import { hindiDate, MONTHLY_BILL_TEMPLATE_KEYS, type MonthlyBillTemplateKey } from "@/lib/notifications/zoepact-templates";
 import { prisma } from "@/lib/prisma";
 import { withDbTimeout } from "@/lib/db-timeout";
+import { isResendKey, nextBillMessageKey, resendBlockReason, suggestedDueDate, type BillMessageRow } from "@/lib/notifications/bill-resend";
 
 // App-facing half of the outbox: queueing work and reading its progress.
 // The agent-facing half (claim/report) lives in ./dispatch.ts — different
@@ -62,6 +63,62 @@ export type BillPlan = { candidates: BillCandidate[]; skipped: SkippedCustomer[]
 // than silently dropped: at ~2000 customers a quiet skip is invisible, and the
 // customers most likely to be excluded (no number on file, never asked for
 // consent) are exactly the ones someone needs to chase.
+const billForMessageSelect = {
+  id: true,
+  customerId: true,
+  routeId: true,
+  billingMonth: true,
+  deliveryAmount: true,
+  closingBalance: true,
+  route: { select: { code: true, name: true, vehicle: { select: { id: true, code: true, name: true } } } },
+  customer: {
+    select: { code: true, name: true, mobile: true, whatsappOptInAt: true },
+  },
+} satisfies Prisma.MonthlyBillSelect;
+
+type BillForMessage = Prisma.MonthlyBillGetPayload<{ select: typeof billForMessageSelect }>;
+
+// One bill's eligibility, shared by the bulk run and a single resend so the two can
+// never disagree about who may be messaged.
+function billCandidateOf(bill: BillForMessage): { candidate: BillCandidate } | { skipped: SkippedCustomer } {
+  const { customer } = bill;
+  const skip = (reason: string) => ({ skipped: { customerCode: customer.code, customerName: customer.name, reason } });
+
+  if (!customer.whatsappOptInAt) {
+    return skip("No WhatsApp consent recorded");
+  }
+
+  const phone = normalizeIndianMobile(customer.mobile);
+  if (!phone.ok) {
+    return skip(phone.reason);
+  }
+
+  // A customer with no deliveries and nothing owed has no bill worth reading.
+  // Messaging them anyway is the kind of pointless contact that earns a block,
+  // and blocks are the strongest ban signal there is.
+  if (Number(bill.deliveryAmount) === 0 && Number(bill.closingBalance) === 0) {
+    return skip("Nothing delivered and nothing outstanding");
+  }
+
+  return {
+    candidate: {
+      customerId: bill.customerId,
+      customerCode: customer.code,
+      customerName: customer.name,
+      recipient: phone.msisdn,
+      billId: bill.id,
+      // Decimals are passed as strings, not numbers: these round-trip through a
+      // JSONB column and back, and money should not take a detour through a
+      // float on the way.
+      amountDue: bill.closingBalance.toString(),
+      routeId: bill.routeId,
+      routeLabel: `${bill.route.code} - ${bill.route.name}`,
+      vehicleId: bill.route.vehicle.id,
+      vehicleLabel: `${bill.route.vehicle.code} - ${bill.route.vehicle.name}`,
+    },
+  };
+}
+
 export async function planMonthlyBills(input: {
   cityId: string;
   billingMonth: Date;
@@ -77,17 +134,7 @@ export async function planMonthlyBills(input: {
         route: { cityId },
         ...(routeIds && routeIds.length > 0 ? { routeId: { in: routeIds } } : {}),
       },
-      select: {
-        id: true,
-        customerId: true,
-        routeId: true,
-        deliveryAmount: true,
-        closingBalance: true,
-        route: { select: { code: true, name: true, vehicle: { select: { id: true, code: true, name: true } } } },
-        customer: {
-          select: { code: true, name: true, mobile: true, whatsappOptInAt: true },
-        },
-      },
+      select: billForMessageSelect,
       orderBy: [{ customer: { code: "asc" } }],
     }),
     "Loading bills to queue",
@@ -98,47 +145,159 @@ export async function planMonthlyBills(input: {
   const candidates: BillCandidate[] = [];
 
   for (const bill of bills) {
-    const { customer } = bill;
-    const skip = (reason: string) =>
-      skipped.push({ customerCode: customer.code, customerName: customer.name, reason });
-
-    if (!customer.whatsappOptInAt) {
-      skip("No WhatsApp consent recorded");
-      continue;
-    }
-
-    const phone = normalizeIndianMobile(customer.mobile);
-    if (!phone.ok) {
-      skip(phone.reason);
-      continue;
-    }
-
-    // A customer with no deliveries and nothing owed has no bill worth reading.
-    // Messaging them anyway is the kind of pointless contact that earns a block,
-    // and blocks are the strongest ban signal there is.
-    if (Number(bill.deliveryAmount) === 0 && Number(bill.closingBalance) === 0) {
-      skip("Nothing delivered and nothing outstanding");
-      continue;
-    }
-
-    candidates.push({
-      customerId: bill.customerId,
-      customerCode: customer.code,
-      customerName: customer.name,
-      recipient: phone.msisdn,
-      billId: bill.id,
-      // Decimals are passed as strings, not numbers: these round-trip through a
-      // JSONB column and back, and money should not take a detour through a
-      // float on the way.
-      amountDue: bill.closingBalance.toString(),
-      routeId: bill.routeId,
-      routeLabel: `${bill.route.code} - ${bill.route.name}`,
-      vehicleId: bill.route.vehicle.id,
-      vehicleLabel: `${bill.route.vehicle.code} - ${bill.route.vehicle.name}`,
-    });
+    const result = billCandidateOf(bill);
+    if ("candidate" in result) candidates.push(result.candidate);
+    else skipped.push(result.skipped);
   }
 
   return { candidates, skipped };
+}
+
+// ---- One bill, sent again (or for the first time) from its own page ----
+
+export type BillMessageHistory = {
+  // Whether the bill may be messaged at all (issued, consent, a usable number).
+  eligible: boolean;
+  ineligibleReason: string | null;
+  blockReason: string | null;
+  recipient: string | null;
+  amountDue: string;
+  suggestedDueDate: string;
+  messages: Array<{ id: string; status: BillMessageRow["status"]; createdAt: string; sentAt: string | null; lastError: string | null; resend: boolean }>;
+};
+
+async function loadBillMessageRows(bill: { id: string; customerId: string }) {
+  const rows = await withDbTimeout(
+    prisma.notificationOutbox.findMany({
+      where: {
+        customerId: bill.customerId,
+        template: { in: [...MONTHLY_BILL_TEMPLATE_KEYS] },
+        OR: [{ dedupeKey: bill.id }, { dedupeKey: { startsWith: `${bill.id}:resend:` } }],
+      },
+      select: { id: true, dedupeKey: true, status: true, createdAt: true, sentAt: true, lastError: true, variables: true },
+      orderBy: { createdAt: "desc" },
+    }),
+    "Loading this bill's messages",
+    15_000,
+  );
+  return rows.map((row) => {
+    const variables = (row.variables ?? {}) as { dueDate?: unknown };
+    return { ...row, dueDate: typeof variables.dueDate === "string" && variables.dueDate ? variables.dueDate : null };
+  });
+}
+
+async function loadSendableBill(cityId: string, billId: string) {
+  return withDbTimeout(
+    prisma.monthlyBill.findFirst({
+      where: { id: billId, status: SENDABLE_BILL_STATUSES, route: { cityId } },
+      select: billForMessageSelect,
+    }),
+    "Loading the bill",
+    15_000,
+  );
+}
+
+function todayInIndia(now: Date): string {
+  return now.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
+export async function getBillMessageHistory(cityId: string, billId: string, now = new Date()): Promise<BillMessageHistory | null> {
+  const bill = await loadSendableBill(cityId, billId);
+  if (!bill) return null;
+
+  const rows = await loadBillMessageRows(bill);
+  const result = billCandidateOf(bill);
+  return {
+    eligible: "candidate" in result,
+    ineligibleReason: "skipped" in result ? result.skipped.reason : null,
+    blockReason: resendBlockReason(rows, now),
+    recipient: "candidate" in result ? result.candidate.recipient : null,
+    amountDue: bill.closingBalance.toString(),
+    suggestedDueDate: suggestedDueDate(rows, todayInIndia(now)),
+    messages: rows.map((row) => ({
+      id: row.id,
+      status: row.status,
+      createdAt: row.createdAt.toISOString(),
+      sentAt: row.sentAt?.toISOString() ?? null,
+      lastError: row.lastError,
+      resend: isResendKey(row.dedupeKey),
+    })),
+  };
+}
+
+// Queues one bill message to one customer. Every rule is checked again here, on
+// the server, from the database: the bill must still be issued and in this city,
+// the customer must still be eligible, and nothing may be waiting or just sent.
+// The amount is the bill's current closing balance and the link is signed fresh
+// at send time.
+export async function resendMonthlyBill(input: {
+  cityId: string;
+  billId: string;
+  template: MonthlyBillTemplateKey;
+  dueDate: string;
+  now?: Date;
+}): Promise<{ queued: boolean; resend: boolean }> {
+  assertNotificationsEnabled();
+  const now = input.now ?? new Date();
+
+  if (input.template === "monthly_bill_link_v2") {
+    if (hindiDate(input.dueDate) === null) throw new Error("Choose the last date to pay.");
+    if (input.dueDate < todayInIndia(now)) throw new Error("The last date to pay has already passed. Choose a later date.");
+  }
+
+  const bill = await loadSendableBill(input.cityId, input.billId);
+  if (!bill) throw new Error("Only a generated or locked bill can be sent.");
+
+  const result = billCandidateOf(bill);
+  if ("skipped" in result) throw new Error(`This bill cannot be sent: ${result.skipped.reason}.`);
+  const { candidate } = result;
+
+  const rows = await loadBillMessageRows(bill);
+  const blocked = resendBlockReason(rows, now);
+  if (blocked) throw new Error(blocked);
+
+  const dedupeKey = nextBillMessageKey(bill.id, rows);
+  const resend = dedupeKey !== bill.id;
+
+  const created = await withDbTimeout(
+    prisma.notificationOutbox.createMany({
+      data: [
+        {
+          customerId: candidate.customerId,
+          recipient: candidate.recipient,
+          template: input.template,
+          variables: {
+            customerName: candidate.customerName,
+            month: bill.billingMonth.getUTCMonth() + 1,
+            amountDue: candidate.amountDue,
+            billId: bill.id,
+            ...(input.template === "monthly_bill_link_v2" ? { year: bill.billingMonth.getUTCFullYear(), dueDate: input.dueDate } : {}),
+          } as unknown as Prisma.InputJsonValue,
+          dedupeKey,
+          batchId: randomUUID(),
+        },
+      ],
+      // Two clicks at once work out the same key; the unique index keeps one.
+      skipDuplicates: true,
+    }),
+    "Queueing the bill message",
+    15_000,
+  );
+
+  if (created.count === 0) {
+    throw new Error("This bill is already waiting to be sent. It goes out with the next send run.");
+  }
+
+  await logAudit(prisma, {
+    cityId: input.cityId,
+    entityType: "MonthlyBill",
+    entityId: bill.id,
+    action: resend ? "RESEND_MONTHLY_BILL" : "QUEUE_MONTHLY_BILL",
+    summary: `${resend ? "Resent" : "Queued"} WhatsApp bill for ${candidate.customerCode} ${candidate.customerName}, ${formatBillingMonth(bill.billingMonth)}, amount due ${candidate.amountDue}`,
+    after: { dedupeKey, recipient: candidate.recipient, amountDue: candidate.amountDue, dueDate: input.dueDate || null },
+  });
+
+  return { queued: true, resend };
 }
 
 // Queues one monthly bill message per eligible customer for the given month.
@@ -463,6 +622,8 @@ export type PendingMessage = {
   customerName: string;
   recipient: string;
   template: string;
+  // A bill sent again from its own page rather than in a month's run.
+  resend: boolean;
   createdAt: Date;
 };
 
@@ -476,6 +637,7 @@ export async function getPendingMessages(cityId: string, limit = 300): Promise<P
         id: true,
         recipient: true,
         template: true,
+        dedupeKey: true,
         createdAt: true,
         customer: { select: { code: true, name: true } },
       },
@@ -492,6 +654,7 @@ export async function getPendingMessages(cityId: string, limit = 300): Promise<P
     customerName: row.customer.name,
     recipient: row.recipient,
     template: row.template,
+    resend: isResendKey(row.dedupeKey),
     createdAt: row.createdAt,
   }));
 }

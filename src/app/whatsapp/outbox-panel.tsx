@@ -88,7 +88,7 @@ function WaitingQueue({ canSend, waiting }: { canSend: boolean; waiting: Pending
             id: message.id,
             code: message.customerCode,
             name: message.customerName,
-            detail: TEMPLATE_LABEL[message.template] ?? message.template,
+            detail: `${TEMPLATE_LABEL[message.template] ?? message.template}${message.resend ? " (resend)" : ""}`,
           }))}
           selected={selected}
           onChange={setSelected}
