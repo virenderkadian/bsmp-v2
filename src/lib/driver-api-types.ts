@@ -148,7 +148,8 @@ export type DriverSheetCustomer = {
   // Set only on an extra delivery (a customer NOT on this route's sequence,
   // see DriverSheetResponse.extras). usualRoute says where they are normally
   // delivered, e.g. "S09M · MANDEEP"; null when they are on no route.
-  extra?: { usualRoute: string | null } | null;
+  // usualShift is that route's shift, shown bold beside it.
+  extra?: { usualRoute: string | null; usualShift?: "MORNING" | "EVENING" | null } | null;
   // Extra deliveries another vehicle already made to this customer on the same
   // date, so the driver doesn't deliver again what someone else gave.
   elsewhereToday?: Array<{ routeCode: string; vehicleName: string | null; items: string }>;
@@ -241,7 +242,11 @@ export type DriverExtraSearchResult = {
   customerCode: string;
   name: string;
   area: string | null;
+  // Shown so the driver can confirm it is the right customer.
+  mobile: string | null;
+  // The route their bill is on when they run on both shifts, else their one route.
   usualRoute: string | null;
+  usualShift: "MORNING" | "EVENING" | null;
   // Already on this route's sequence: open their normal stop instead.
   onThisRoute: boolean;
   // Already has an extra on this route for the date: open that one.

@@ -449,7 +449,7 @@ export async function getDailyEntryPayload(input?: {
         customerCode: line.customerCode,
         customerName: line.customerName,
         customerArea: line.customerArea,
-        usualRoute: line.usualRoute,
+        usualRoute: line.usualRoute ? `${line.usualShift === "EVENING" ? "Evening" : "Morning"} · ${line.usualRoute}` : null,
         items: line.products.map((item) => ({
           productId: item.productId,
           productName: productById.get(item.productId)?.name ?? "Unknown product",

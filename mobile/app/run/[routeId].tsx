@@ -29,7 +29,7 @@ import { RouteMapModal } from "@/components/RouteMapModal";
 import { SlideToConfirm } from "@/components/SlideToConfirm";
 import { Stepper } from "@/components/Stepper";
 import { StopsListModal } from "@/components/StopsListModal";
-import { ExtraSearchModal } from "@/components/ExtraSearchModal";
+import { ExtraSearchModal, shiftLabel } from "@/components/ExtraSearchModal";
 import { openNavigation, resolveLocationForSave } from "@/location";
 import { productShortLabel } from "@/product-label";
 import { summariseRound, summariseRoundCashSales } from "@/round-summary";
@@ -1034,7 +1034,15 @@ export default function RunScreen() {
             <View style={{ marginTop: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: radius.md, backgroundColor: colors.brandTint }}>
               <Text style={{ color: colors.brand, fontSize: 12.5, fontWeight: "800" }}>EXTRA · not on this route</Text>
               <Text style={{ color: colors.inkSoft, fontSize: 12.5, marginTop: 2 }}>
-                Usually: {customer.extra.usualRoute ?? "not on any route"}
+                {customer.extra.usualRoute ? (
+                  <>
+                    Usually:{" "}
+                    <Text style={{ color: colors.ink, fontWeight: "800" }}>{shiftLabel(customer.extra.usualShift)}</Text>
+                    {` · ${customer.extra.usualRoute}`}
+                  </>
+                ) : (
+                  "Usually: not on any route"
+                )}
               </Text>
             </View>
           ) : null}

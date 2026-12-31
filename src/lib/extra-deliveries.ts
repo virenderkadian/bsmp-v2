@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { describeItems, extraProductRows, normaliseExtraSearch, usualRouteLabel, type ExtraProductInput } from "@/lib/extra-delivery-rules";
+import { describeItems, extraProductRows, normaliseExtraSearch, pickUsualRoute, type ExtraProductInput, type UsualRoute } from "@/lib/extra-delivery-rules";
 
 // Extra deliveries, database side: a line for a customer who is NOT on the
 // route's monthly sequence, saved on the route whose vehicle actually carried
@@ -24,22 +24,23 @@ export function isDateInput(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
 }
 
-// Where each customer is normally delivered in the date's month.
-export async function usualRoutesFor(cityId: string, date: string, customerIds: string[]): Promise<Map<string, string | null>> {
-  const result = new Map<string, string | null>(customerIds.map((id) => [id, null]));
+// Where each customer is normally delivered in the date's month (their billing
+// route when they are on more than one; see pickUsualRoute).
+export async function usualRoutesFor(cityId: string, date: string, customerIds: string[]): Promise<Map<string, UsualRoute | null>> {
+  const result = new Map<string, UsualRoute | null>(customerIds.map((id) => [id, null]));
   if (customerIds.length === 0) return result;
   const rows = await prisma.monthlyRouteCustomerSequence.findMany({
     where: { customerId: { in: customerIds }, sequenceMonth: monthStart(date), status: "ACTIVE", route: { cityId } },
-    select: { customerId: true, route: { select: { code: true, shift: true, vehicle: { select: { name: true } } } } },
+    select: { customerId: true, billsHere: true, route: { select: { code: true, shift: true, vehicle: { select: { name: true } } } } },
     orderBy: [{ route: { shift: "asc" } }, { route: { code: "asc" } }],
   });
-  const byCustomer = new Map<string, Array<{ routeCode: string; vehicleName: string | null }>>();
+  const byCustomer = new Map<string, Parameters<typeof pickUsualRoute>[0]>();
   for (const row of rows) {
     const list = byCustomer.get(row.customerId) ?? [];
-    list.push({ routeCode: row.route.code, vehicleName: row.route.vehicle?.name ?? null });
+    list.push({ routeCode: row.route.code, vehicleName: row.route.vehicle?.name ?? null, shift: row.route.shift, billsHere: row.billsHere });
     byCustomer.set(row.customerId, list);
   }
-  for (const [customerId, routes] of byCustomer) result.set(customerId, usualRouteLabel(routes));
+  for (const [customerId, routes] of byCustomer) result.set(customerId, pickUsualRoute(routes));
   return result;
 }
 
@@ -48,7 +49,9 @@ export type ExtraSearchResult = {
   customerCode: string;
   name: string;
   area: string | null;
+  mobile: string | null;
   usualRoute: string | null;
+  usualShift: "MORNING" | "EVENING" | null;
   // Already on this route's sequence: use their normal stop instead.
   onThisRoute: boolean;
   // Already has an extra line on this route for the date: open that one.
@@ -74,11 +77,12 @@ export async function searchExtraCustomers(input: {
         { name: { contains: query, mode: "insensitive" } },
         { code: { contains: query, mode: "insensitive" } },
         { area: { contains: query, mode: "insensitive" } },
+        { mobile: { contains: query } },
       ],
     },
     orderBy: [{ name: "asc" }],
     take: Math.min(input.limit ?? 20, 30),
-    select: { id: true, code: true, name: true, area: true },
+    select: { id: true, code: true, name: true, area: true, mobile: true },
   });
   if (customers.length === 0) return [];
   const ids = customers.map((customer) => customer.id);
@@ -102,7 +106,9 @@ export async function searchExtraCustomers(input: {
     customerCode: customer.code,
     name: customer.name,
     area: customer.area,
-    usualRoute: usual.get(customer.id) ?? null,
+    mobile: customer.mobile,
+    usualRoute: usual.get(customer.id)?.label ?? null,
+    usualShift: usual.get(customer.id)?.shift ?? null,
     onThisRoute: onRouteIds.has(customer.id),
     hasExtraToday: extraIds.has(customer.id),
   }));
@@ -118,6 +124,7 @@ export type RouteExtraLine = {
   longitude: string | null;
   remarks: string | null;
   usualRoute: string | null;
+  usualShift: "MORNING" | "EVENING" | null;
   products: Array<{ productId: string; quantity: number; rateSnapshot: number }>;
 };
 
@@ -143,7 +150,8 @@ export async function getRouteExtraLines(input: { cityId: string; routeId: strin
     latitude: line.customer.latitude !== null ? String(line.customer.latitude) : null,
     longitude: line.customer.longitude !== null ? String(line.customer.longitude) : null,
     remarks: line.remarks,
-    usualRoute: usual.get(line.customerId) ?? null,
+    usualRoute: usual.get(line.customerId)?.label ?? null,
+    usualShift: usual.get(line.customerId)?.shift ?? null,
     products: line.productEntries.map((entry) => ({
       productId: entry.productId,
       quantity: Number(entry.quantity),

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { updateRecentOrderCache } from "@/lib/daily-entry-guard";
 import { classifyRecentOrder, type RecentEntry, type RecentOrderSuggestion } from "@/lib/driver-suggestion";
 import { getExtrasElsewhere, getRouteExtraLines, isDateInput, saveExtraLine, searchExtraCustomers, usualRoutesFor } from "@/lib/extra-deliveries";
+import type { UsualRoute } from "@/lib/extra-delivery-rules";
 import type {
   DriverBillDetailResponse,
   DriverDuesCustomer,
@@ -303,7 +304,7 @@ export async function getDriverSheet(
 
   // Extras: always saved, never pre-filled, product rows exactly as recorded.
   const extras: DriverSheetCustomer[] = extraLines.map((line) =>
-    extraSheetCustomer(products, line, line.usualRoute),
+    extraSheetCustomer(products, line, line.usualRoute && line.usualShift ? { label: line.usualRoute, shift: line.usualShift } : null),
   );
 
   return {
@@ -332,7 +333,7 @@ function extraSheetCustomer(
     remarks: string | null;
     products: Array<{ productId: string; quantity: number; rateSnapshot: number }>;
   },
-  usualRoute: string | null,
+  usualRoute: UsualRoute | null,
   saved = true,
 ): DriverSheetCustomer {
   const savedProducts = new Map(line.products.map((product) => [product.productId, product]));
@@ -363,7 +364,7 @@ function extraSheetCustomer(
     previousBill: null,
     latitude: line.latitude,
     longitude: line.longitude,
-    extra: { usualRoute },
+    extra: { usualRoute: usualRoute?.label ?? null, usualShift: usualRoute?.shift ?? null },
   };
 }
 

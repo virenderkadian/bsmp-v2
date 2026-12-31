@@ -6,6 +6,10 @@ import { SafeModal } from "@/components/SafeModal";
 import { radius } from "@/theme";
 import { Chip, useColors } from "@/ui";
 
+export function shiftLabel(shift: "MORNING" | "EVENING" | null | undefined): string {
+  return shift === "EVENING" ? "Evening" : "Morning";
+}
+
 // Find any customer in the city to add as an extra delivery on this route: a
 // one-off, a customer from the other shift, or covering for another vehicle.
 // Needs a connection (it searches the server); saving the extra afterwards
@@ -79,7 +83,7 @@ export function ExtraSearchModal({
             setError(null);
           }}
           autoFocus
-          placeholder="Search name, house number or code"
+          placeholder="Search name, house number, code or mobile"
           placeholderTextColor={colors.inkFaint}
           style={{
             backgroundColor: colors.surface,
@@ -116,10 +120,25 @@ export function ExtraSearchModal({
                 })}
               >
                 <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>{result.name}</Text>
+                  <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>
+                    {result.name}
+                    {result.area ? <Text style={{ color: colors.inkSoft, fontWeight: "500" }}>{` · ${result.area}`}</Text> : null}
+                  </Text>
+                  {result.mobile ? (
+                    <Text style={{ color: colors.inkSoft, fontSize: 13, marginTop: 2 }}>{result.mobile}</Text>
+                  ) : null}
                   <Text style={{ color: colors.inkFaint, fontSize: 12.5, marginTop: 2 }}>
-                    {result.onThisRoute ? "On your route" : `Usually: ${result.usualRoute ?? "not on any route"}`}
-                    {result.area ? ` · ${result.area}` : ""}
+                    {result.onThisRoute ? (
+                      "On your route"
+                    ) : result.usualRoute ? (
+                      <>
+                        Usually:{" "}
+                        <Text style={{ color: colors.ink, fontWeight: "800" }}>{shiftLabel(result.usualShift)}</Text>
+                        {` · ${result.usualRoute}`}
+                      </>
+                    ) : (
+                      "Usually: not on any route"
+                    )}
                   </Text>
                 </View>
                 {result.onThisRoute ? (

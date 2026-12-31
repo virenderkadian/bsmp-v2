@@ -27,12 +27,18 @@ export function extraProductRows(
   return rows;
 }
 
-// "S09M · MANDEEP", or "S09M · MANDEEP, S09E · MANDEEP" for a morning and evening
-// customer: where the customer is normally delivered this month. Null when they
-// are on no route's sequence at all.
-export function usualRouteLabel(routes: Array<{ routeCode: string; vehicleName: string | null }>): string | null {
-  if (routes.length === 0) return null;
-  return routes.map((route) => (route.vehicleName ? `${route.routeCode} · ${route.vehicleName}` : route.routeCode)).join(", ");
+export type UsualRoute = { label: string; shift: "MORNING" | "EVENING" };
+
+// Where the customer is normally delivered this month, as ONE route: the one
+// their bill is on (billsHere) when they run on both shifts, otherwise the
+// first given. Label is "S09M · MANDEEP"; the shift is kept apart so the app
+// can show it bold. Null when they are on no route's sequence at all.
+export function pickUsualRoute(
+  routes: Array<{ routeCode: string; vehicleName: string | null; shift: "MORNING" | "EVENING"; billsHere: boolean }>,
+): UsualRoute | null {
+  const route = routes.find((entry) => entry.billsHere) ?? routes[0];
+  if (!route) return null;
+  return { label: route.vehicleName ? `${route.routeCode} · ${route.vehicleName}` : route.routeCode, shift: route.shift };
 }
 
 function formatQuantity(quantity: number): string {

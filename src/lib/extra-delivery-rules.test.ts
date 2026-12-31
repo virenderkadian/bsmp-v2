@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeItems, extraProductRows, normaliseExtraSearch, usualRouteLabel } from "./extra-delivery-rules";
+import { describeItems, extraProductRows, normaliseExtraSearch, pickUsualRoute } from "./extra-delivery-rules";
 
 describe("extraProductRows", () => {
   const milk = "milk";
@@ -37,19 +37,25 @@ describe("extraProductRows", () => {
   });
 });
 
-describe("usualRouteLabel", () => {
-  it("names each route with its vehicle", () => {
-    expect(usualRouteLabel([{ routeCode: "S09M", vehicleName: "MANDEEP" }])).toBe("S09M · MANDEEP");
-    expect(
-      usualRouteLabel([
-        { routeCode: "S09M", vehicleName: "MANDEEP" },
-        { routeCode: "S09E", vehicleName: null },
-      ]),
-    ).toBe("S09M · MANDEEP, S09E");
+describe("pickUsualRoute", () => {
+  const morning = { routeCode: "S09M", vehicleName: "MANDEEP", shift: "MORNING" as const, billsHere: false };
+  const evening = { routeCode: "S09E", vehicleName: "MANDEEP", shift: "EVENING" as const, billsHere: true };
+
+  it("shows the one route a customer is on, with its shift", () => {
+    expect(pickUsualRoute([{ ...morning, billsHere: true }])).toEqual({ label: "S09M · MANDEEP", shift: "MORNING" });
   });
 
-  it("is null for a customer on no route", () => {
-    expect(usualRouteLabel([])).toBeNull();
+  it("shows only the billing route when the customer runs on both shifts", () => {
+    expect(pickUsualRoute([morning, evening])).toEqual({ label: "S09E · MANDEEP", shift: "EVENING" });
+  });
+
+  it("falls back to the first route when none is marked as billing", () => {
+    expect(pickUsualRoute([morning, { ...evening, billsHere: false }])).toEqual({ label: "S09M · MANDEEP", shift: "MORNING" });
+  });
+
+  it("leaves out a missing vehicle and is null when on no route", () => {
+    expect(pickUsualRoute([{ ...morning, vehicleName: null }])?.label).toBe("S09M");
+    expect(pickUsualRoute([])).toBeNull();
   });
 });
 

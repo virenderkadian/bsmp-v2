@@ -46,7 +46,7 @@ beforeAll(async () => {
   route2 = (await db.route.create({ data: { cityId, code: `XR2-${suffix}`, name: "Route two", shift: "MORNING", vehicleId: vehicle2 } })).id;
   milk = (await db.product.create({ data: { cityId, code: `XM-${suffix}`, name: "Buffalo Milk", unit: "ltr", defaultRate: 70, showInDailyEntry: true } })).id;
   curd = (await db.product.create({ data: { cityId, code: `XC-${suffix}`, name: "Curd", unit: "kg", defaultRate: 100, showInDailyEntry: true } })).id;
-  customerA = (await db.customer.create({ data: { cityId, code: `XA-${suffix}`, name: "1105 HL CITY", openingBalance: 0 } })).id;
+  customerA = (await db.customer.create({ data: { cityId, code: `XA-${suffix}`, name: "1105 HL CITY", mobile: `98120${suffix.slice(-5)}`, openingBalance: 0 } })).id;
   customerB = (await db.customer.create({ data: { cityId, code: `XB-${suffix}`, name: "Other customer", openingBalance: 0 } })).id;
   await db.monthlyRouteCustomerSequence.createMany({
     data: [
@@ -152,7 +152,19 @@ describe("extra deliveries from the driver app", { timeout: 30_000 }, () => {
 
   it("searches the whole city and says who is already on the route", async () => {
     const results = await searchDriverExtraCustomers(vehicle2, cityId, route2, DATE, "1105");
-    expect(results).toEqual([expect.objectContaining({ customerId: customerA, onThisRoute: false, usualRoute: `XR1-${suffix} · MANDEEP` })]);
+    expect(results).toEqual([
+      expect.objectContaining({
+        customerId: customerA,
+        onThisRoute: false,
+        usualRoute: `XR1-${suffix} · MANDEEP`,
+        usualShift: "MORNING",
+        mobile: `98120${suffix.slice(-5)}`,
+      }),
+    ]);
+
+    // A driver can also find the customer by their mobile number.
+    const byMobile = await searchDriverExtraCustomers(vehicle2, cityId, route2, DATE, `98120${suffix.slice(-5)}`);
+    expect(byMobile?.map((result) => result.customerId)).toEqual([customerA]);
 
     const own = await searchDriverExtraCustomers(vehicle2, cityId, route2, DATE, "Other");
     expect(own?.[0]).toMatchObject({ customerId: customerB, onThisRoute: true });
