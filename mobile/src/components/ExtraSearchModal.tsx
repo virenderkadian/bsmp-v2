@@ -4,7 +4,8 @@ import type { DriverExtraSearchResult } from "@shared/driver-api-types";
 import { api, ApiError } from "@/api";
 import { SafeModal } from "@/components/SafeModal";
 import { radius } from "@/theme";
-import { Chip, useColors } from "@/ui";
+import { Ionicons } from "@expo/vector-icons";
+import { useColors } from "@/ui";
 
 export function shiftLabel(shift: "MORNING" | "EVENING" | null | undefined): string {
   return shift === "EVENING" ? "Evening" : "Morning";
@@ -72,7 +73,7 @@ export function ExtraSearchModal({
         </Pressable>
       </View>
       <Text style={{ color: colors.inkSoft, fontSize: 13, paddingHorizontal: 16, paddingBottom: 10 }}>
-        A customer who is not on this route, delivered from your vehicle today
+        Milk given today to a customer who is not on your route
       </Text>
 
       <View style={{ paddingHorizontal: 16, paddingBottom: 10 }}>
@@ -106,50 +107,118 @@ export function ExtraSearchModal({
         ) : null}
         {!error
           ? shown.map((result) => (
-              <Pressable
-                key={result.customerId}
-                onPress={() => onPick(result)}
-                style={({ pressed }) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  paddingVertical: 12,
-                  borderBottomWidth: 1,
-                  borderBottomColor: colors.border,
-                  backgroundColor: pressed ? colors.surface2 : "transparent",
-                })}
-              >
-                <View style={{ flex: 1, paddingRight: 10 }}>
-                  <Text style={{ color: colors.ink, fontSize: 15, fontWeight: "700" }}>
-                    {result.name}
-                    {result.area ? <Text style={{ color: colors.inkSoft, fontWeight: "500" }}>{` · ${result.area}`}</Text> : null}
-                  </Text>
-                  {result.mobile ? (
-                    <Text style={{ color: colors.inkSoft, fontSize: 13, marginTop: 2 }}>{result.mobile}</Text>
-                  ) : null}
-                  <Text style={{ color: colors.inkFaint, fontSize: 12.5, marginTop: 2 }}>
-                    {result.onThisRoute ? (
-                      "On your route"
-                    ) : result.usualRoute ? (
-                      <>
-                        Usually:{" "}
-                        <Text style={{ color: colors.ink, fontWeight: "800" }}>{shiftLabel(result.usualShift)}</Text>
-                        {` · ${result.usualRoute}`}
-                      </>
-                    ) : (
-                      "Usually: not on any route"
-                    )}
-                  </Text>
-                </View>
-                {result.onThisRoute ? (
-                  <Chip label="Open stop" tone="brand" />
-                ) : result.hasExtraToday ? (
-                  <Chip label="Added today" tone="delivered" />
-                ) : null}
-              </Pressable>
+              <ResultCard key={result.customerId} result={result} query={query.trim()} onPress={() => onPick(result)} />
             ))
           : null}
       </ScrollView>
     </SafeModal>
+  );
+}
+
+// Fixed sun/moon colours so the shift reads by colour and shape, not words.
+const SHIFT_COLOR = { MORNING: "#d97706", EVENING: "#4f46e5" } as const;
+
+// The part of `text` that matches what was typed, in bold and tinted, so a
+// driver can see at once why this customer came up (house number or phone).
+function Highlighted({ text, query, color, strong }: { text: string; query: string; color: string; strong: string }) {
+  const at = query.length >= 2 ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
+  if (at < 0) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, at)}
+      <Text style={{ color: strong, fontWeight: "900", backgroundColor: color }}>{text.slice(at, at + query.length)}</Text>
+      {text.slice(at + query.length)}
+    </>
+  );
+}
+
+function ResultCard({ result, query, onPress }: { result: DriverExtraSearchResult; query: string; onPress: () => void }) {
+  const colors = useColors();
+  const shift = result.usualShift;
+  const shiftColor = shift ? SHIFT_COLOR[shift] : colors.inkFaint;
+  const mark = colors.brandTint;
+
+  return (
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        gap: 12,
+        padding: 14,
+        marginBottom: 10,
+        borderRadius: radius.lg,
+        borderWidth: result.onThisRoute ? 1.5 : 1,
+        borderColor: result.onThisRoute ? colors.brand : colors.border,
+        backgroundColor: pressed ? colors.surface2 : colors.surface,
+      })}
+    >
+      {/* Shift at a glance: sun = morning, moon = evening, person = no route. */}
+      <View
+        style={{
+          width: 46,
+          height: 46,
+          borderRadius: 23,
+          backgroundColor: shift ? `${shiftColor}22` : colors.surface2,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <Ionicons name={shift === "EVENING" ? "moon" : shift === "MORNING" ? "sunny" : "person"} size={24} color={shiftColor} />
+      </View>
+
+      <View style={{ flex: 1, gap: 5 }}>
+        <Text style={{ color: colors.ink, fontSize: 17, fontWeight: "800" }}>
+          <Highlighted text={result.name} query={query} color={mark} strong={colors.brand} />
+        </Text>
+
+        {result.area || result.mobile ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 14, rowGap: 4 }}>
+            {result.area ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <Ionicons name="location" size={15} color={colors.inkSoft} />
+                <Text style={{ color: colors.inkSoft, fontSize: 14, fontWeight: "600" }}>{result.area}</Text>
+              </View>
+            ) : null}
+            {result.mobile ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <Ionicons name="call" size={14} color={colors.inkSoft} />
+                <Text style={{ color: colors.inkSoft, fontSize: 14, fontWeight: "600" }}>
+                  <Highlighted text={result.mobile} query={query} color={mark} strong={colors.brand} />
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        {result.onThisRoute ? (
+          <Tag icon="checkmark-circle" label="On your route · tap to open" fg={colors.brand} bg={colors.brandTint} />
+        ) : result.usualRoute && shift ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingVertical: 4, paddingHorizontal: 10, borderRadius: radius.pill, backgroundColor: `${shiftColor}18` }}>
+            <Ionicons name="car" size={14} color={shiftColor} />
+            <Text style={{ color: colors.ink, fontSize: 13 }}>
+              <Text style={{ fontWeight: "900", color: shiftColor }}>{shiftLabel(shift)}</Text>
+              {`  ${result.usualRoute}`}
+            </Text>
+          </View>
+        ) : (
+          <Tag icon="help-circle" label="Not on any route" fg={colors.inkSoft} bg={colors.surface2} />
+        )}
+
+        {result.hasExtraToday && !result.onThisRoute ? (
+          <Tag icon="checkmark-done" label="Already added today · tap to edit" fg={colors.delivered} bg={colors.deliveredTint} />
+        ) : null}
+      </View>
+
+      <Ionicons name="chevron-forward" size={22} color={colors.inkFaint} style={{ alignSelf: "center" }} />
+    </Pressable>
+  );
+}
+
+function Tag({ icon, label, fg, bg }: { icon: keyof typeof Ionicons.glyphMap; label: string; fg: string; bg: string }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start", paddingVertical: 4, paddingHorizontal: 10, borderRadius: radius.pill, backgroundColor: bg }}>
+      <Ionicons name={icon} size={14} color={fg} />
+      <Text style={{ color: fg, fontSize: 13, fontWeight: "800" }}>{label}</Text>
+    </View>
   );
 }

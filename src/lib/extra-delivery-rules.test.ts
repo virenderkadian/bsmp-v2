@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeItems, extraProductRows, normaliseExtraSearch, pickUsualRoute } from "./extra-delivery-rules";
+import { describeItems, extraProductRows, normaliseExtraSearch, pickUsualRoute, rankExtraMatches } from "./extra-delivery-rules";
 
 describe("extraProductRows", () => {
   const milk = "milk";
@@ -79,5 +79,49 @@ describe("normaliseExtraSearch", () => {
 
   it("caps very long input", () => {
     expect(normaliseExtraSearch("x".repeat(100))?.length).toBe(40);
+  });
+});
+
+describe("rankExtraMatches", () => {
+  const customer = (name: string, extra: { mobile?: string; area?: string; code?: string } = {}) => ({
+    name,
+    code: extra.code ?? "C1",
+    mobile: extra.mobile ?? null,
+    area: extra.area ?? null,
+  });
+
+  it("puts the house number first, then mobile number, then area", () => {
+    const ranked = rankExtraMatches(
+      [
+        customer("1249 PARK ROAD", { mobile: "9000811000" }),
+        customer("ANIL", { area: "811 COLONY" }),
+        customer("1811 SEC 9"),
+        customer("811 SHIV COLONY", { mobile: "9000022222" }),
+        customer("811 RAM NAGAR"),
+      ],
+      "811",
+    );
+    expect(ranked.map((entry) => entry.name)).toEqual([
+      "811 RAM NAGAR",
+      "811 SHIV COLONY",
+      "1811 SEC 9",
+      "1249 PARK ROAD",
+      "ANIL",
+    ]);
+  });
+
+  it("ranks a name starting with the typed digits above one containing them", () => {
+    const ranked = rankExtraMatches([customer("2081 SEC 2"), customer("208 SEC 9")], "208");
+    expect(ranked.map((entry) => entry.name)).toEqual(["208 SEC 9", "2081 SEC 2"]);
+  });
+
+  it("finds a word inside the name before the area", () => {
+    const ranked = rankExtraMatches([customer("12 GANDHI", { area: "SHIV NAGAR" }), customer("811 SHIV")], "shiv");
+    expect(ranked.map((entry) => entry.name)).toEqual(["811 SHIV", "12 GANDHI"]);
+  });
+
+  it("orders equal matches with numbers as numbers", () => {
+    const ranked = rankExtraMatches([customer("811 B BLOCK"), customer("811 A BLOCK")], "811");
+    expect(ranked.map((entry) => entry.name)).toEqual(["811 A BLOCK", "811 B BLOCK"]);
   });
 });

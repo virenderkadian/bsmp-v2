@@ -46,7 +46,7 @@ beforeAll(async () => {
   route2 = (await db.route.create({ data: { cityId, code: `XR2-${suffix}`, name: "Route two", shift: "MORNING", vehicleId: vehicle2 } })).id;
   milk = (await db.product.create({ data: { cityId, code: `XM-${suffix}`, name: "Buffalo Milk", unit: "ltr", defaultRate: 70, showInDailyEntry: true } })).id;
   curd = (await db.product.create({ data: { cityId, code: `XC-${suffix}`, name: "Curd", unit: "kg", defaultRate: 100, showInDailyEntry: true } })).id;
-  customerA = (await db.customer.create({ data: { cityId, code: `XA-${suffix}`, name: "1105 HL CITY", mobile: `98120${suffix.slice(-5)}`, openingBalance: 0 } })).id;
+  customerA = (await db.customer.create({ data: { cityId, code: `XA-${suffix}`, name: "1105 TEST COLONY", mobile: `98120${suffix.slice(-5)}`, openingBalance: 0 } })).id;
   customerB = (await db.customer.create({ data: { cityId, code: `XB-${suffix}`, name: "Other customer", openingBalance: 0 } })).id;
   await db.monthlyRouteCustomerSequence.createMany({
     data: [

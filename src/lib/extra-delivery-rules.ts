@@ -60,3 +60,42 @@ export function normaliseExtraSearch(query: string): string | null {
   const trimmed = query.trim().replace(/\s+/g, " ").slice(0, 40);
   return trimmed.length >= 2 ? trimmed : null;
 }
+
+// How well a customer matches the driver's search, lower is better. Names
+// start with the house number ("811 SHIV COLONY"), so the house number
+// comes first, then the mobile number, then the area:
+//   0 house number is exactly what was typed   ("811" → "811 SHIV …")
+//   1 name starts with it                       ("81"  → "811 SHIV …")
+//   2 a later word in the name starts with it   ("shi" → "811 SHIV …")
+//   3 anywhere else in the name                 ("811" → "1811 …")
+//   4 customer code
+//   5 mobile number
+//   6 area
+export function extraMatchRank(
+  customer: { name: string; code: string; mobile: string | null; area: string | null },
+  query: string,
+): number {
+  const q = query.trim().toLowerCase();
+  const name = customer.name.trim().toLowerCase();
+  const words = name.split(/[\s,/-]+/).filter(Boolean);
+  if (words[0] === q) return 0;
+  if (name.startsWith(q)) return 1;
+  if (words.slice(1).some((word) => word.startsWith(q))) return 2;
+  if (name.includes(q)) return 3;
+  if (customer.code.toLowerCase().includes(q)) return 4;
+  if (customer.mobile?.includes(q)) return 5;
+  if (customer.area?.toLowerCase().includes(q)) return 6;
+  return 7;
+}
+
+// Search results best match first; equal matches in name order, numbers
+// compared as numbers so "99 …" comes before "811 …".
+export function rankExtraMatches<T extends { name: string; code: string; mobile: string | null; area: string | null }>(
+  customers: T[],
+  query: string,
+): T[] {
+  return customers
+    .map((customer) => ({ customer, rank: extraMatchRank(customer, query) }))
+    .sort((a, b) => a.rank - b.rank || a.customer.name.localeCompare(b.customer.name, "en", { numeric: true, sensitivity: "base" }))
+    .map((entry) => entry.customer);
+}

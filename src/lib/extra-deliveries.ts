@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { describeItems, extraProductRows, normaliseExtraSearch, pickUsualRoute, type ExtraProductInput, type UsualRoute } from "@/lib/extra-delivery-rules";
+import { describeItems, extraProductRows, normaliseExtraSearch, pickUsualRoute, rankExtraMatches, type ExtraProductInput, type UsualRoute } from "@/lib/extra-delivery-rules";
 
 // Extra deliveries, database side: a line for a customer who is NOT on the
 // route's monthly sequence, saved on the route whose vehicle actually carried
@@ -69,7 +69,9 @@ export async function searchExtraCustomers(input: {
   const query = normaliseExtraSearch(input.query);
   if (!query || !isDateInput(input.date)) return [];
 
-  const customers = await prisma.customer.findMany({
+  // A wide candidate set, then ranked: alphabetical order alone would let a
+  // phone-number match crowd out the customer whose house number was typed.
+  const candidates = await prisma.customer.findMany({
     where: {
       cityId: input.cityId,
       isActive: true,
@@ -81,9 +83,10 @@ export async function searchExtraCustomers(input: {
       ],
     },
     orderBy: [{ name: "asc" }],
-    take: Math.min(input.limit ?? 20, 30),
+    take: 200,
     select: { id: true, code: true, name: true, area: true, mobile: true },
   });
+  const customers = rankExtraMatches(candidates, query).slice(0, Math.min(input.limit ?? 20, 30));
   if (customers.length === 0) return [];
   const ids = customers.map((customer) => customer.id);
 
