@@ -8,8 +8,6 @@ import { getCitySettings } from "@/lib/city-settings";
 import { setCityContext } from "@/lib/city-context";
 import { getMonthlyBillDetail } from "@/lib/monthly-bills";
 import { prisma } from "@/lib/prisma";
-import { buildUpiUri, upiAppLinks } from "@/lib/upi-qr";
-import { UpiPayOptions } from "./upi-pay-options";
 
 // The page behind the WhatsApp "View bill" button. Public on purpose — see
 // src/lib/bill-link.ts for why the signed token is the whole access control —
@@ -65,18 +63,12 @@ export default async function PublicBillPage({ params }: { params: Promise<{ tok
   const { billFormat } = await getCitySettings(cityId);
   const qrDataUrl = await buildBillPaymentQr(bill);
 
-  // A tap-to-pay link for a phone, carrying the same amount and note as the QR
-  // (customer code first, then the month) so the credit can be matched in the
-  // bank statement. Only offered when something is actually owed.
+  // The "Pay with UPI" button (./upi-pay-options.tsx) is switched off: UPI apps
+  // refuse a tap-to-pay link with an amount to a UPI id that isn't a verified
+  // merchant. The QR on the bill still works. Bring the button back once the
+  // payee id is a merchant id (with its `mc` code) or a payment gateway link.
   const month = new Date(bill.billingMonth).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
   const owed = Number(bill.closingBalance);
-  const payLink =
-    bill.payeeUpiId && owed > 0
-      ? buildUpiUri(bill.payeeUpiId, bill.businessProfile?.businessName ?? "", {
-          amount: bill.closingBalance,
-          note: `${bill.customerCode} ${month}`,
-        })
-      : null;
   const filename = `${bill.customerCode}-${month.replace(" ", "-")}.pdf`;
 
   return (
@@ -92,7 +84,6 @@ export default async function PublicBillPage({ params }: { params: Promise<{ tok
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {payLink && bill.payeeUpiId ? <UpiPayOptions links={upiAppLinks(payLink)} upiId={bill.payeeUpiId.trim()} /> : null}
           <DownloadBillPdfButton filename={filename} />
           <PrintButton label="Print bill" />
         </div>
