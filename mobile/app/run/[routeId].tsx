@@ -309,6 +309,8 @@ export default function RunScreen() {
   const cardCount = sheet?.customers.length ?? 0;
   const isLastStop = total > 0 && cursor >= total - 1;
   const canAddExtras = Boolean(sheet) && (!routesInfo || (sheet ? isEditableCycleDate(sheet.route.shift, runDate, routesInfo.cycleDate) : false));
+  // The stop screen only renders while the round is open, so this is all it needs.
+  const showExtraFab = canAddExtras && !completed;
   const routeQueueCount = queuedIds.size;
 
   const commitFinish = async () => {
@@ -607,24 +609,6 @@ export default function RunScreen() {
             <Ionicons name="map-outline" size={20} color={colors.ink} />
           </Pressable>
         ) : null}
-        {sheet && canAddExtras && !completed ? (
-          <Pressable
-            onPress={openExtraSearch}
-            accessibilityLabel="Add extra delivery"
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 11,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
-          >
-            <Ionicons name="person-add-outline" size={19} color={colors.ink} />
-          </Pressable>
-        ) : null}
         {sheet && cardCount > 0 && !completed ? (
           <Pressable
             onPress={() => setStopsListOpen(true)}
@@ -866,7 +850,8 @@ export default function RunScreen() {
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.ground }} edges={["top", "left", "right"]}>
       {header}
       <ScrollView
-        contentContainerStyle={{ padding: 18, paddingBottom: 30 }}
+        // Extra room at the end so the floating + never covers the last control.
+        contentContainerStyle={{ padding: 18, paddingBottom: showExtraFab ? 96 : 30 }}
         keyboardShouldPersistTaps="handled"
         // The decimal keypad has no Done key on iOS; dragging the card dismisses it.
         keyboardDismissMode="on-drag"
@@ -1543,6 +1528,34 @@ export default function RunScreen() {
           </Pressable>
         ) : null}
       </View>
+
+      {/* Floating + for an extra delivery, sitting just above the Previous/Next
+          bar like a chat app's new-message button, so the header stays clear. */}
+      {showExtraFab ? (
+        <Pressable
+          onPress={openExtraSearch}
+          accessibilityLabel="Add extra delivery"
+          style={({ pressed }) => ({
+            position: "absolute",
+            right: 18,
+            bottom: footerHeight + 16,
+            width: 56,
+            height: 56,
+            borderRadius: 28,
+            backgroundColor: colors.brand,
+            alignItems: "center",
+            justifyContent: "center",
+            opacity: pressed ? 0.85 : 1,
+            shadowColor: "#000",
+            shadowOpacity: 0.22,
+            shadowRadius: 8,
+            shadowOffset: { width: 0, height: 4 },
+            elevation: 6,
+          })}
+        >
+          <Ionicons name="add" size={30} color={colors.onBrand} />
+        </Pressable>
+      ) : null}
 
       {/* A delivery can take several seconds — GPS fix, then the network
           round-trip. Without this the controls simply stop responding and the
