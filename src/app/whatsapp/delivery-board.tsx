@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 
 const STATE_LABEL: Record<DeliveryState, string> = {
   SENT: "Sent",
+  CHANGED: "Changed since sent",
   QUEUED: "Queued",
   FAILED: "Failed",
   CANCELLED: "Cancelled",
@@ -17,6 +18,7 @@ const STATE_LABEL: Record<DeliveryState, string> = {
 
 const STATE_STYLE: Record<DeliveryState, string> = {
   SENT: "bg-status-success-bg text-status-success-text",
+  CHANGED: "bg-status-warning-bg text-status-warning-text",
   QUEUED: "bg-status-info-bg text-status-info-text",
   FAILED: "bg-status-danger-bg text-status-danger-text",
   CANCELLED: "bg-surface-muted text-text-secondary",
@@ -35,6 +37,7 @@ function Summary({ counts }: { counts: DeliveryCounts }) {
     counts.notSent > 0 ? `${counts.notSent} not sent` : "",
     counts.queued > 0 ? `${counts.queued} queued` : "",
     counts.sent > 0 ? `${counts.sent} sent` : "",
+    counts.changed > 0 ? `${counts.changed} changed since sent` : "",
     counts.failed > 0 ? `${counts.failed} failed` : "",
     counts.cancelled > 0 ? `${counts.cancelled} cancelled` : "",
     counts.cannot > 0 ? `${counts.cannot} can't be messaged` : "",
@@ -42,9 +45,10 @@ function Summary({ counts }: { counts: DeliveryCounts }) {
   return <span className="text-xs tabular-nums text-text-secondary">{parts.join(" · ") || "Nothing"}</span>;
 }
 
-// Today's deliveries and the state of each customer's message, grouped by route or
-// vehicle, with a one-press "Send" for a group. Sending queues the same message the
-// manual flow does, to the customers shown as "Not sent" only.
+// Today's deliveries and the state of each message, grouped by route or vehicle, with a
+// one-press "Send" for a group. Each route a customer was delivered on gets its own
+// message. "Send" queues the ones shown as "Not sent"; "Send again" the ones whose entry
+// changed after their message went.
 export function DeliveryBoard({ day, canSend, onQueued }: { day: string; canSend: boolean; onQueued?: () => void }) {
   const [rows, setRows] = useState<DeliveryStatusRow[] | null>(null);
   const [loadedAt, setLoadedAt] = useState("");
@@ -79,11 +83,11 @@ export function DeliveryBoard({ day, canSend, onQueued }: { day: string; canSend
   const groups = useMemo(() => groupDeliveryRows(rows ?? [], by), [rows, by]);
   const all = useMemo(() => (rows ? groupDeliveryRows(rows, "route").flatMap((group) => group.sendableIds) : []), [rows]);
 
-  const send = (key: string, ids: string[], label: string) => {
+  const send = (key: string, ids: string[], label: string, again = false) => {
     if (ids.length === 0) return;
     setSendingKey(key);
     startTransition(async () => {
-      const result = await queueDeliveryUpdatesAction(day, ids);
+      const result = await queueDeliveryUpdatesAction(day, ids, again);
       setNote("message" in result ? `${label}: ${result.message}` : "");
       setSendingKey("");
       onQueued?.();
@@ -127,7 +131,7 @@ export function DeliveryBoard({ day, canSend, onQueued }: { day: string; canSend
         </div>
         <label className="flex min-h-8 items-center gap-2 text-sm text-text-primary">
           <input type="checkbox" checked={onlyUnsent} onChange={(event) => setOnlyUnsent(event.target.checked)} />
-          Only not sent
+          Only to send
         </label>
         <div className="flex items-center gap-2 sm:ml-auto">
           <SecondaryButton type="button" onClick={() => setOpen(open.size > 0 ? new Set() : new Set(groups.map((group) => group.key)))}>
@@ -147,7 +151,7 @@ export function DeliveryBoard({ day, canSend, onQueued }: { day: string; canSend
         {note ? <p className="text-sm text-text-primary">{note}</p> : null}
         {rows && missing.length > 0 && total > 0 ? (
           <p className="text-sm text-status-warning-text">
-            No entry saved yet for {missing.join(", ")}. A customer who is also on one of these routes gets a message without that milk if you send now.
+            No entry saved yet for {missing.join(", ")}.
           </p>
         ) : null}
         {rows && total === 0 ? <p className="text-sm text-text-secondary">No deliveries are recorded for this date yet.</p> : null}
@@ -156,7 +160,7 @@ export function DeliveryBoard({ day, canSend, onQueued }: { day: string; canSend
 
       <ul className="space-y-2">
         {groups.map((group) => {
-          const shown = onlyUnsent ? group.rows.filter((row) => row.state === "NOT_SENT") : group.rows;
+          const shown = onlyUnsent ? group.rows.filter((row) => row.state === "NOT_SENT" || row.state === "CHANGED") : group.rows;
           if (onlyUnsent && shown.length === 0) return null;
           const isOpen = open.has(group.key) || onlyUnsent;
           return (
@@ -174,6 +178,15 @@ export function DeliveryBoard({ day, canSend, onQueued }: { day: string; canSend
                   </span>
                   <Summary counts={group.counts} />
                 </button>
+                {group.resendIds.length > 0 ? (
+                  <SecondaryButton
+                    type="button"
+                    onClick={() => send(`${group.key}:again`, group.resendIds, group.label, true)}
+                    disabled={!canSend || pending}
+                  >
+                    {sendingKey === `${group.key}:again` ? "Queueing…" : `Send again ${group.resendIds.length}`}
+                  </SecondaryButton>
+                ) : null}
                 <SecondaryButton
                   type="button"
                   onClick={() => send(group.key, group.sendableIds, group.label)}
@@ -185,10 +198,11 @@ export function DeliveryBoard({ day, canSend, onQueued }: { day: string; canSend
               {isOpen ? (
                 <ul className="divide-y divide-surface-border border-t border-surface-border">
                   {shown.map((row) => (
-                    <li key={row.customerId} className="flex items-center gap-3 px-3 py-2 text-sm">
+                    <li key={row.pickId} className="flex items-center gap-3 px-3 py-2 text-sm">
                       <span className="w-16 shrink-0 tabular-nums text-text-secondary sm:w-20">{row.code}</span>
                       <span className="min-w-0 flex-1 text-text-primary">
                         <span className="block truncate">{row.name}</span>
+                        {by === "vehicle" ? <span className="block text-xs text-text-secondary">{row.routeLabel}</span> : null}
                         {row.reason ? <span className="block text-xs text-text-secondary">{row.reason}</span> : null}
                         <span className="block text-xs tabular-nums text-text-secondary sm:hidden">{rupees(row.amount)}</span>
                       </span>
@@ -202,7 +216,7 @@ export function DeliveryBoard({ day, canSend, onQueued }: { day: string; canSend
           );
         })}
       </ul>
-      {loadedAt ? <p className="text-xs text-text-muted">Updated {new Date(loadedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}. A customer on a morning and an evening route gets one message, so send after both routes are entered.</p> : null}
+      {loadedAt ? <p className="text-xs text-text-muted">Updated {new Date(loadedAt).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}. A customer delivered on a morning and an evening route gets a message for each.</p> : null}
     </div>
   );
 }
