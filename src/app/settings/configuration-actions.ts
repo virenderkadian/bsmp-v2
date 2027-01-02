@@ -39,6 +39,9 @@ export async function updateCitySetting(
   }
 
   if (!isValidCitySettingValue(key, value)) {
+    if (key === "billImageFooterText") {
+      return { status: "error", message: "Write the footer text, up to 300 characters. To have no footer, choose “No footer” above.", token };
+    }
     return { status: "error", message: "That is not a value this setting accepts.", token };
   }
 

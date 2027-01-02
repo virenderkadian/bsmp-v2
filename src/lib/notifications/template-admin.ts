@@ -171,6 +171,7 @@ export async function submitVersion(input: { key: string; versionId: string | nu
       category: definition.category,
       language: definition.language,
       body: wording.body,
+      ...("header" in definition ? { header: { type: definition.header.type, media_url: definition.header.sampleUrl } } : {}),
       ...(wording.footer ? { footer: wording.footer } : {}),
       ...(buttons ? { buttons } : {}),
     });

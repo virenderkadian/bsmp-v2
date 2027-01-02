@@ -81,6 +81,23 @@ describe("buildZoepactSend", () => {
     expect(buildZoepactSend("monthly_bill_link_v2", { ...stored, dueDate: undefined }, sign)).toMatchObject({ ok: false });
   });
 
+  it("builds the picture bill: v2's words and button, plus the bill picture behind the same token", () => {
+    const stored = { customerName: "Ram", month: 12, year: 2026, amountDue: "1250.5", billId: BILL, dueDate: "2027-01-05" };
+    const built = buildZoepactSend("monthly_bill_image_v1", stored, sign);
+    expect(built).toMatchObject({
+      ok: true,
+      input: {
+        templateName: "bsmp_monthly_bill_image_v1",
+        variables: ["Ram", "दिसंबर 2026", "1,250.50", "5 जनवरी 2027"],
+        buttonVariables: [{ index: 0, sub_type: "url", text: "tok-3f2b" }],
+        headerMedia: { type: "image", link: "https://bill.bsmp.in/b/tok-3f2b/bill.png" },
+      },
+    });
+    // The link-only message carries no picture.
+    expect(buildZoepactSend("monthly_bill_link_v2", stored, sign)).not.toHaveProperty("input.headerMedia");
+    expect(buildZoepactSend("monthly_bill_image_v1", { ...stored, dueDate: undefined }, sign)).toMatchObject({ ok: false });
+  });
+
   it("refuses unknown templates and variables that no longer fit", () => {
     expect(buildZoepactSend("monthly_bill_v1", {}, sign)).toMatchObject({ ok: false });
     expect(buildZoepactSend("payment_reminder_hi_en_v1", { month: 13, outstanding: "1" }, sign)).toMatchObject({ ok: false });

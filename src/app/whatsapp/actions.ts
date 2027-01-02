@@ -1,6 +1,6 @@
 "use server";
 
-import { monthlyBillTemplateInUse } from "@/lib/notifications/bill-template";
+import { monthlyBillImageTemplateReady, monthlyBillTemplateInUse } from "@/lib/notifications/bill-template";
 import type { MonthlyBillTemplateKey } from "@/lib/notifications/zoepact-templates";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -298,7 +298,7 @@ export type RecipientRow = {
 export type PickerState =
   | { status: "idle" }
   | { status: "error"; message: string }
-  | { status: "ready" | "queued"; message: string; rows: RecipientRow[]; skipped: SkippedCustomer[]; totalOutstanding?: string; billTemplate?: MonthlyBillTemplateKey };
+  | { status: "ready" | "queued"; message: string; rows: RecipientRow[]; skipped: SkippedCustomer[]; totalOutstanding?: string; billTemplate?: MonthlyBillTemplateKey; billImageReady?: boolean };
 
 const money = (value: string | number) =>
   `₹${Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -358,9 +358,11 @@ export async function previewBillsAction(billingMonth: string): Promise<PickerSt
   try {
     await requireSendPermission();
     const plan = await planMonthlyBills({ cityId: await getCurrentCityId(), billingMonth: monthInputToDate(parsed.data.billingMonth) });
+    const [billTemplate, billImageReady] = await Promise.all([monthlyBillTemplateInUse(), monthlyBillImageTemplateReady()]);
     return {
       status: "ready",
-      billTemplate: await monthlyBillTemplateInUse(),
+      billTemplate,
+      billImageReady,
       message: plan.candidates.length > 0 ? `${plan.candidates.length} customer(s) are eligible for a bill message.` : "No eligible bills for that month.",
       rows: plan.candidates.map((candidate) => ({
         id: candidate.customerId,
@@ -384,7 +386,14 @@ export async function previewBillsAction(billingMonth: string): Promise<PickerSt
 const BILL_V2_WAITING =
   "Bill messages wait for Meta to approve the new bill template (bsmp_monthly_bill_v2). Submit it from the Templates tab, then try again once it shows Approved.";
 
-export async function queueBillsAction(billingMonth: string, customerIds: string[], dueDate = ""): Promise<PickerState> {
+const BILL_IMAGE_WAITING =
+  "Bills with a picture wait for Meta to approve bsmp_monthly_bill_image_v1. Submit it from the Templates tab, or send with the link only for now.";
+
+// withImage: send the message with a picture of the bill on top (monthly_bill_image_v1)
+// instead of the link-only message. Same words, button and rules either way.
+// sendAgain: also message customers whose bill for this month already went out. Without
+// it they are left alone (reported as "already sent"), so a run can't double-send by accident.
+export async function queueBillsAction(billingMonth: string, customerIds: string[], dueDate = "", withImage = false, sendAgain = false): Promise<PickerState> {
   const parsed = queueBillsSchema.safeParse({ billingMonth });
   if (!parsed.success) return { status: "error", message: parsed.error.issues[0]?.message ?? "Select a valid month." };
 
@@ -394,9 +403,13 @@ export async function queueBillsAction(billingMonth: string, customerIds: string
     if (!ids.success) return { status: "error", message: "Invalid selection." };
     if (ids.data.length === 0) return { status: "error", message: "Select at least one customer." };
 
-    const template = await monthlyBillTemplateInUse();
-    if (template !== "monthly_bill_link_v2") {
-      return { status: "error", message: BILL_V2_WAITING };
+    let template: MonthlyBillTemplateKey;
+    if (withImage === true) {
+      if (!(await monthlyBillImageTemplateReady())) return { status: "error", message: BILL_IMAGE_WAITING };
+      template = "monthly_bill_image_v1";
+    } else {
+      template = await monthlyBillTemplateInUse();
+      if (template !== "monthly_bill_link_v2") return { status: "error", message: BILL_V2_WAITING };
     }
     {
       const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -410,9 +423,15 @@ export async function queueBillsAction(billingMonth: string, customerIds: string
       customerIds: ids.data,
       template,
       dueDate,
+      sendAgain: sendAgain === true,
     });
     revalidatePath("/whatsapp");
-    return { status: "queued", message: queuedMessage(result, "bill message"), rows: [], skipped: result.skipped };
+    const parts = [`Queued ${result.queued} bill message(s)${result.resent ? `, ${result.resent} of them sent again` : ""}.`];
+    if (result.alreadyQueued > 0) {
+      parts.push(sendAgain ? `${result.alreadyQueued} were already queued.` : `${result.alreadyQueued} already got this bill; tick “Send again” to send it to them again.`);
+    }
+    if (result.skipped.length > 0) parts.push(`${result.skipped.length} skipped.`);
+    return { status: "queued", message: parts.join(" "), rows: [], skipped: result.skipped };
   } catch (error) {
     return { status: "error", message: error instanceof Error ? error.message : "Unable to queue bill messages." };
   }

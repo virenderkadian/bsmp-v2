@@ -10,6 +10,10 @@
 // other, and mixing them piecemeal produces a page that fits nothing.
 export type BillFormat = "classic" | "compact";
 
+// What goes at the foot of the bill picture sent on WhatsApp: the printed bill's own
+// footer note (Settings > Business profile), a different text, or nothing.
+export type BillImageFooter = "bill" | "custom" | "none";
+
 // The message shared to WhatsApp for one vehicle's cycle. Plain text with
 // {placeholder} substitution — see src/lib/reconciliation-share.ts for the
 // exact placeholders. *stars* are WhatsApp's own bold syntax, not markdown.
@@ -54,6 +58,9 @@ export type CitySettings = {
   // total, structurally different from the per-vehicle message above so it
   // gets its own template rather than reusing that one N times.
   reconciliationWholeDayShareTemplate: string;
+  billImageFooter: BillImageFooter;
+  // Used when billImageFooter is "custom". Hindi is fine: the picture shapes it properly.
+  billImageFooterText: string;
 };
 
 export const CITY_SETTING_DEFAULTS: CitySettings = {
@@ -65,6 +72,8 @@ export const CITY_SETTING_DEFAULTS: CitySettings = {
   limitSummaryProductColumns: true,
   reconciliationShareTemplate: DEFAULT_RECONCILIATION_SHARE_TEMPLATE,
   reconciliationWholeDayShareTemplate: DEFAULT_RECONCILIATION_WHOLE_DAY_TEMPLATE,
+  billImageFooter: "bill",
+  billImageFooterText: "",
 };
 
 export type CitySettingKey = keyof CitySettings;
@@ -76,9 +85,9 @@ export const CITY_SETTING_KEYS = Object.keys(CITY_SETTING_DEFAULTS) as CitySetti
 // deciding how it is explained.
 // Settings are grouped by where the change shows up, so the screen stays
 // readable as more arrive rather than becoming one long list.
-export type SettingGroup = "Printing" | "Daily Entry" | "Reconciliation";
+export type SettingGroup = "Printing" | "Daily Entry" | "Reconciliation" | "WhatsApp";
 
-export const SETTING_GROUP_ORDER: SettingGroup[] = ["Printing", "Daily Entry", "Reconciliation"];
+export const SETTING_GROUP_ORDER: SettingGroup[] = ["Printing", "Daily Entry", "Reconciliation", "WhatsApp"];
 
 type SettingField =
   | { kind: "boolean"; group: SettingGroup; label: string; description: string }
@@ -88,6 +97,8 @@ type SettingField =
       label: string;
       description: string;
       options: Array<{ value: string; label: string; description: string }>;
+      // Draw each option as a small bill layout (the bill format choice).
+      thumbnails?: boolean;
     }
   | {
       kind: "text";
@@ -110,6 +121,7 @@ export const CITY_SETTING_FIELDS: Record<CitySettingKey, SettingField> = {
       { value: "classic", label: "Classic", description: "A row per day, amount beside each quantity." },
       { value: "compact", label: "One page", description: "Month in two halves, room for the payment details." },
     ],
+    thumbnails: true,
   },
   showOccasionalProductColumns: {
     kind: "boolean",
@@ -152,7 +164,35 @@ export const CITY_SETTING_FIELDS: Record<CitySettingKey, SettingField> = {
       { token: "{total}", description: "Cumulative total across every vehicle, same product list format" },
     ],
   },
+  billImageFooter: {
+    kind: "choice",
+    group: "WhatsApp",
+    label: "Footer on the bill picture",
+    description: "The line at the bottom of the bill picture sent with “Bill picture + link”.",
+    options: [
+      { value: "bill", label: "Bill’s footer", description: "The footer note printed on the bill." },
+      { value: "custom", label: "My own text", description: "The text below. Hindi or English." },
+      { value: "none", label: "No footer", description: "Nothing at the bottom." },
+    ],
+  },
+  billImageFooterText: {
+    kind: "text",
+    group: "WhatsApp",
+    label: "Bill picture footer text",
+    description: "Used when the footer above is set to “My own text”. Up to 300 characters.",
+    placeholders: [],
+  },
 };
+
+// Longest footer that still fits at the foot of the bill picture.
+export const BILL_IMAGE_FOOTER_MAX = 300;
+
+// The footer the bill picture carries, from the city's choice and the bill's own note.
+export function billImageFooterText(settings: Pick<CitySettings, "billImageFooter" | "billImageFooterText">, billFooterNote: string | null | undefined): string | null {
+  const text = settings.billImageFooter === "bill" ? billFooterNote : settings.billImageFooter === "custom" ? settings.billImageFooterText : null;
+  const clean = (text ?? "").replace(/\s+/g, " ").trim();
+  return clean ? clean.slice(0, BILL_IMAGE_FOOTER_MAX) : null;
+}
 
 export function isCitySettingKey(value: string): value is CitySettingKey {
   return (CITY_SETTING_KEYS as string[]).includes(value);
@@ -173,8 +213,8 @@ export function parseCitySetting(key: CitySettingKey, raw: string): CitySettings
   }
 
   return field.options.some((option) => option.value === raw)
-    ? (raw as BillFormat)
-    : (CITY_SETTING_DEFAULTS[key] as BillFormat);
+    ? (raw as BillFormat | BillImageFooter)
+    : (CITY_SETTING_DEFAULTS[key] as BillFormat | BillImageFooter);
 }
 
 export function isValidCitySettingValue(key: CitySettingKey, raw: string): boolean {
@@ -185,6 +225,7 @@ export function isValidCitySettingValue(key: CitySettingKey, raw: string): boole
   }
 
   if (field.kind === "text") {
+    if (key === "billImageFooterText") return raw.trim().length > 0 && raw.trim().length <= BILL_IMAGE_FOOTER_MAX;
     return raw.trim().length > 0;
   }
 

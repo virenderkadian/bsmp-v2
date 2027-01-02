@@ -200,7 +200,7 @@ export function ConfigurationPanel({ settings }: { settings: CitySettings }) {
                               pending && !active && "opacity-60",
                             )}
                           >
-                            <BillFormatThumbnail format={option.value} />
+                            {field.thumbnails ? <BillFormatThumbnail format={option.value} /> : null}
                             <span className="flex min-w-0 flex-col">
                               <span className="flex items-center gap-1.5">
                                 <span className="text-sm font-semibold text-text-primary">

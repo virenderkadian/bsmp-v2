@@ -36,6 +36,8 @@ export function A4Fit({ children }: { children: ReactNode }) {
       <div
         ref={inner}
         data-a4-fit
+        // Darker, slightly bolder text while shrunk; see globals.css.
+        data-scaled={fit && fit.scale < 1 ? "" : undefined}
         className="w-[794px] origin-top-left [transform:scale(var(--a4-scale,1))] print:w-auto print:[transform:none]"
       >
         {children}

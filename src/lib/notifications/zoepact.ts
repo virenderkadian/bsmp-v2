@@ -239,6 +239,8 @@ export type CreateTemplateInput = {
   language: string;
   body: string;
   footer?: string;
+  // A picture, video or document on top: a public https sample file Meta reviews the template with.
+  header?: { type: "image" | "video" | "document"; media_url: string };
   buttons?: Array<{ type: "url" | "quick_reply" | "phone" | "copy_code"; text: string; value?: string; example?: string }>;
 };
 

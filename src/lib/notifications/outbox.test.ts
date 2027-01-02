@@ -181,6 +181,28 @@ describe("enqueueMonthlyBills", () => {
     expect(again).toMatchObject({ queued: 0, alreadyQueued: 1 });
   });
 
+  it("sends again to customers already sent only when asked, with the next resend key", async () => {
+    const now = new Date("2026-08-01T06:00:00Z");
+    const args = { cityId, billingMonth: month, template: "monthly_bill_link_v2" as const, dueDate: "2026-08-10", now };
+    await enqueueMonthlyBills(args);
+    // Still waiting: a send-again leaves it, with the reason.
+    const waiting = await enqueueMonthlyBills({ ...args, sendAgain: true });
+    expect(waiting.queued).toBe(0);
+    expect(waiting.skipped.some((skip) => /already waiting/.test(skip.reason))).toBe(true);
+
+    await db.notificationOutbox.updateMany({ where: { customerId: customers.ok }, data: { status: "SENT", createdAt: new Date("2026-07-31T06:00:00Z") } });
+    // Without the tick: nothing new, reported as already sent.
+    expect(await enqueueMonthlyBills(args)).toMatchObject({ queued: 0, alreadyQueued: 1 });
+    // With it, and with the picture template: a second message beside the first.
+    const again = await enqueueMonthlyBills({ ...args, template: "monthly_bill_image_v1", sendAgain: true });
+    expect(again).toMatchObject({ queued: 1, resent: 1 });
+    const rows = await db.notificationOutbox.findMany({ where: { customerId: customers.ok }, orderBy: { createdAt: "asc" } });
+    expect(rows.map((row) => [row.template, row.dedupeKey])).toEqual([
+      ["monthly_bill_link_v2", bills.ok],
+      ["monthly_bill_image_v1", `${bills.ok}:resend:1`],
+    ]);
+  });
+
   it("refuses to send a DRAFT bill, whose figures can still change", async () => {
     await db.monthlyBill.update({ where: { id: bills.ok }, data: { status: "DRAFT" } });
 
