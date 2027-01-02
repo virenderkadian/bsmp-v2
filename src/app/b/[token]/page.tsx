@@ -8,6 +8,7 @@ import { getCitySettings } from "@/lib/city-settings";
 import { setCityContext } from "@/lib/city-context";
 import { getMonthlyBillDetail } from "@/lib/monthly-bills";
 import { prisma } from "@/lib/prisma";
+import { A4Fit } from "./a4-fit";
 
 // The page behind the WhatsApp "View bill" button. Public on purpose — see
 // src/lib/bill-link.ts for why the signed token is the whole access control —
@@ -72,7 +73,7 @@ export default async function PublicBillPage({ params }: { params: Promise<{ tok
   const filename = `${bill.customerCode}-${month.replace(" ", "-")}.pdf`;
 
   return (
-    <div className="mx-auto max-w-5xl px-3 py-4 print:p-0">
+    <div className="mx-auto max-w-[818px] px-3 py-4 print:max-w-none print:p-0">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 print:hidden">
         <div>
           <h1 className="text-lg font-bold text-text-primary">{bill.customerName}</h1>
@@ -89,7 +90,9 @@ export default async function PublicBillPage({ params }: { params: Promise<{ tok
         </div>
       </div>
 
-      <BillDocument bill={bill} qrDataUrl={qrDataUrl} format={billFormat} />
+      <A4Fit>
+        <BillDocument bill={bill} qrDataUrl={qrDataUrl} format={billFormat} />
+      </A4Fit>
     </div>
   );
 }
