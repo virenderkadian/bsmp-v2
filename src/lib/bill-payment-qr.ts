@@ -11,7 +11,8 @@ import type { MonthlyBillDetail } from "@/lib/monthly-bills";
 //
 // Returns null when there is no payee id to pay, so the bill simply prints
 // without a QR instead of printing a QR that goes nowhere.
-export async function buildBillPaymentQr(bill: MonthlyBillDetail): Promise<string | null> {
+// `width` in pixels: the default suits print; the bill picture passes a larger one.
+export async function buildBillPaymentQr(bill: MonthlyBillDetail, width?: number): Promise<string | null> {
   if (!bill.payeeUpiId) {
     return null;
   }
@@ -30,6 +31,7 @@ export async function buildBillPaymentQr(bill: MonthlyBillDetail): Promise<strin
       // Customer code first: some apps truncate the note, and the code is the
       // part that identifies the credit.
       note: `${bill.customerCode} ${month}`,
+      width,
     },
   );
 }

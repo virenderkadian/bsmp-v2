@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   paymentModeWords, paymentReceivedValues,
   buildDeliveredItemsText, deliveryCompletedValues,
-  hindiDate, monthlyBillLinkV2Values,
+  billTemplateNeedsDueDate, hindiDate, MONTHLY_BILL_TEMPLATE_KEYS, monthlyBillLinkV2Values,
   buttonLabelOf, SLOT_HELP, validateWording, versionName,
   buildRatesText, buildRatesTextHindi, deliveryNoticeValues, hindiUnit, isSingleLine, monthlyBillLinkValues, monthNames, paymentReminderValues,
   rateChangeValues, toSingleLine, ZOEPACT_TEMPLATES, zoepactVariableSchemas,
@@ -232,6 +232,25 @@ describe("monthly bill with the last date to pay", () => {
     const stored = { ...params, billId: "3f2b8c1e-9d4a-4e7b-8a15-0c6d2f9e7b34" };
     expect(schema.safeParse(stored).success).toBe(true);
     expect(schema.safeParse({ ...stored, dueDate: "" }).success).toBe(false);
+  });
+});
+
+describe("monthly bill with a picture", () => {
+  it("says the same as the link-only bill, with the same button and blanks", () => {
+    const picture = ZOEPACT_TEMPLATES.monthly_bill_image_v1;
+    const link = ZOEPACT_TEMPLATES.monthly_bill_link_v2;
+    expect(picture.body).toBe(link.body);
+    expect(picture.buttons).toEqual(link.buttons);
+    expect(picture.slots).toBe(link.slots);
+    expect(SLOT_HELP.monthly_bill_image_v1).toEqual(SLOT_HELP.monthly_bill_link_v2);
+    expect(picture.header).toEqual({ type: "image", sampleUrl: expect.stringMatching(/^https:\/\//) });
+  });
+
+  it("counts as the month's bill message and needs the last date to pay", () => {
+    expect(MONTHLY_BILL_TEMPLATE_KEYS).toContain("monthly_bill_image_v1");
+    expect(billTemplateNeedsDueDate("monthly_bill_image_v1")).toBe(true);
+    expect(billTemplateNeedsDueDate("monthly_bill_link_v2")).toBe(true);
+    expect(billTemplateNeedsDueDate("monthly_bill_link_v1")).toBe(false);
   });
 });
 

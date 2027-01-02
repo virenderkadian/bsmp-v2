@@ -63,3 +63,18 @@ export function suggestedDueDate(rows: BillMessageRow[], todayIst: string): stri
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
   return latest?.dueDate && latest.dueDate >= todayIst ? latest.dueDate : "";
 }
+
+// What a bulk Send bills run does with one bill, given the bill messages it already has
+// (any bill template): a bill never messaged gets its first message; one already
+// messaged is left alone, unless the run is a "send again", in which case it gets the
+// next resend key under the same guards as a single resend.
+export type BulkBillDecision = { key: string; resend: boolean } | { alreadySent: true } | { blocked: string };
+
+export function bulkBillDecision(billId: string, rows: BillMessageRow[], options: { sendAgain: boolean; now: Date }): BulkBillDecision {
+  const own = rows.filter((row) => belongsToBill(row.dedupeKey, billId));
+  if (own.length === 0) return { key: billId, resend: false };
+  if (!options.sendAgain) return { alreadySent: true };
+  const blocked = resendBlockReason(own, options.now);
+  if (blocked) return { blocked };
+  return { key: nextBillMessageKey(billId, own), resend: true };
+}

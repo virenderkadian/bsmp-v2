@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { belongsToBill, nextBillMessageKey, resendBlockReason, suggestedDueDate, type BillMessageRow } from "./bill-resend";
+import { belongsToBill, bulkBillDecision, nextBillMessageKey, resendBlockReason, suggestedDueDate, type BillMessageRow } from "./bill-resend";
 
 const billId = "11111111-1111-1111-1111-111111111111";
 const now = new Date("2027-01-05T10:00:00Z");
@@ -73,5 +73,30 @@ describe("suggestedDueDate", () => {
   it("asks again once that date has passed or there was none", () => {
     expect(suggestedDueDate([row({ dueDate: "2027-01-04" })], "2027-01-05")).toBe("");
     expect(suggestedDueDate([row({})], "2027-01-05")).toBe("");
+  });
+});
+
+describe("bulkBillDecision", () => {
+  const options = { sendAgain: false, now };
+
+  it("gives a bill never messaged its first message, keyed by the bill id", () => {
+    expect(bulkBillDecision(billId, [], options)).toEqual({ key: billId, resend: false });
+    // Another bill's messages don't count.
+    expect(bulkBillDecision(billId, [row({ dedupeKey: "22222222-2222-2222-2222-222222222222" })], options)).toEqual({ key: billId, resend: false });
+  });
+
+  it("leaves an already-sent bill alone unless the run is a send-again", () => {
+    expect(bulkBillDecision(billId, [row({})], options)).toEqual({ alreadySent: true });
+    expect(bulkBillDecision(billId, [row({}), row({ dedupeKey: `${billId}:resend:1` })], { sendAgain: true, now })).toEqual({
+      key: `${billId}:resend:2`,
+      resend: true,
+    });
+  });
+
+  it("holds the single-resend guards on a send-again", () => {
+    expect(bulkBillDecision(billId, [row({ status: "PENDING" })], { sendAgain: true, now })).toMatchObject({ blocked: expect.stringMatching(/already waiting/) });
+    expect(bulkBillDecision(billId, [row({ createdAt: new Date(now.getTime() - 60_000) })], { sendAgain: true, now })).toMatchObject({
+      blocked: expect.stringMatching(/10 minutes/),
+    });
   });
 });

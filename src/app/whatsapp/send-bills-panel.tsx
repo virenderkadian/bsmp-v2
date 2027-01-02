@@ -21,12 +21,58 @@ function previewOf(
 ): string {
   const template = wording[key] ?? ZOEPACT_TEMPLATES[key];
   const values =
-    key === "monthly_bill_link_v2"
-      ? ["Ramesh Kumar", "अगस्त 2026", "2,340.00", hindiDate(dueDate) ?? "5 सितंबर 2026"]
-      : ["Ramesh Kumar", "अगस्त", "2,340.00", "Ramesh Kumar", "August", "2,340.00"];
+    key === "monthly_bill_link_v1"
+      ? ["Ramesh Kumar", "अगस्त", "2,340.00", "Ramesh Kumar", "August", "2,340.00"]
+      : ["Ramesh Kumar", "अगस्त 2026", "2,340.00", hindiDate(dueDate) ?? "5 सितंबर 2026"];
   const body = values.reduce((text, value, index) => text.replace(`{{${index + 1}}}`, value), template.body as string);
   const button = "buttonText" in template && template.buttonText ? template.buttonText : "View bill";
-  return [body, template.footer, `[ ${button} ]`].filter(Boolean).join("\n\n");
+  const picture = key === "monthly_bill_image_v1" ? "[ Picture of the customer’s bill ]" : "";
+  return [picture, body, template.footer, `[ ${button} ]`].filter(Boolean).join("\n\n");
+}
+
+const SEND_STYLES = [
+  { withImage: true, label: "Bill picture + link", hint: "The bill shows in the chat as a picture, with the View bill button below" },
+  { withImage: false, label: "Link only", hint: "The message and the View bill button, no picture" },
+] as const;
+
+// Picture or link only, for the whole run. The picture needs its own approved template.
+function SendStyle({ withImage, imageReady, disabled, onChange }: { withImage: boolean; imageReady: boolean; disabled: boolean; onChange: (withImage: boolean) => void }) {
+  return (
+    <div className="space-y-2">
+      <div role="radiogroup" aria-label="How to send" className="grid gap-2 sm:grid-cols-2">
+        {SEND_STYLES.map((style) => {
+          const unavailable = style.withImage && !imageReady;
+          const checked = withImage === style.withImage;
+          return (
+            <label
+              key={style.label}
+              className={`flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-sm transition-colors ${
+                checked ? "border-accent bg-accent-soft" : "border-surface-border bg-surface hover:bg-surface-muted"
+              } ${unavailable || disabled ? "cursor-not-allowed opacity-60" : ""}`}
+            >
+              <input
+                type="radio"
+                name="bill-send-style"
+                className="mt-1 accent-[var(--accent)]"
+                checked={checked}
+                disabled={unavailable || disabled}
+                onChange={() => onChange(style.withImage)}
+              />
+              <span>
+                <span className="block font-medium text-text-primary">{style.label}</span>
+                <span className="block text-xs text-text-secondary">{style.hint}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      {!imageReady ? (
+        <p className="text-xs text-text-secondary">
+          Bill picture becomes available once Meta approves bsmp_monthly_bill_image_v1. Submit it from the Templates tab
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 // Today in India as YYYY-MM-DD, the earliest last date to pay.
@@ -51,6 +97,8 @@ export function SendBillsPanel({
   const [state, setState] = useState<PickerState>({ status: "idle" });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [dueDate, setDueDate] = useState("");
+  const [withImage, setWithImage] = useState(false);
+  const [sendAgain, setSendAgain] = useState(false);
   const [pending, startTransition] = useTransition();
 
   if (months.length === 0) {
@@ -64,11 +112,13 @@ export function SendBillsPanel({
       const next = await previewBillsAction(selectedMonth);
       setState(next);
       setSelected(new Set(next.status === "ready" ? next.rows.map((row) => row.id) : []));
+      // The picture by default once its template is approved.
+      setWithImage(next.status === "ready" && next.billImageReady === true);
     });
 
   const queue = () =>
     startTransition(async () => {
-      const next = await queueBillsAction(selectedMonth, [...selected], dueDate);
+      const next = await queueBillsAction(selectedMonth, [...selected], dueDate, withImage, sendAgain);
       setState(next);
       if (next.status === "queued") setSelected(new Set());
     });
@@ -79,17 +129,19 @@ export function SendBillsPanel({
     setState({ status: "idle" });
     setSelected(new Set());
     setDueDate("");
+    setSendAgain(false);
   };
 
   const ready = state.status === "ready" ? state : null;
-  // Bills go out only with v2; v1 was never used and is not sent.
-  const template = "monthly_bill_link_v2";
+  // Bills go out with v2, or v2's words with a picture on top; v1 was never used and is not sent.
+  const imageReady = ready?.billImageReady === true;
+  const template: MonthlyBillTemplateKey = withImage && imageReady ? "monthly_bill_image_v1" : "monthly_bill_link_v2";
   const needsDueDate = true;
-  const waitingForApproval = ready?.billTemplate === "monthly_bill_link_v1";
+  const waitingForApproval = !(withImage && imageReady) && ready?.billTemplate === "monthly_bill_link_v1";
   const skipped = state.status === "ready" || state.status === "queued" ? state.skipped : [];
 
   return (
-    <SendColumns preview={previewOf(wording, template, dueDate)} previewNote="Example figures. Real messages use each customer’s own name and amount. View bill opens the full bill">
+    <SendColumns preview={previewOf(wording, template, dueDate)} previewNote={`Example figures. Real messages use each customer’s own name and amount${template === "monthly_bill_image_v1" ? ", and a picture of their own bill" : ""}. View bill opens the full bill`}>
       <StepCard step={2} title="Choose the month" hint="Only generated and locked bills are sent. Drafts never are">
         <p className="text-xs tabular-nums text-text-secondary">
           {consentSummary.optedIn} can be messaged · {consentSummary.eligibleNotOptedIn} not agreed · {consentSummary.unreachable} without a usable number
@@ -126,7 +178,25 @@ export function SendBillsPanel({
             </div>
           </StepCard>
         ) : null}
-        <StepCard step={needsDueDate ? 4 : 3} title="Who gets it">
+        <StepCard step={needsDueDate ? 4 : 3} title="How to send" hint="For every message in this run">
+          <SendStyle withImage={template === "monthly_bill_image_v1"} imageReady={imageReady} disabled={pending || !canSend} onChange={setWithImage} />
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-surface-border px-3 py-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1 accent-[var(--accent)]"
+              checked={sendAgain}
+              disabled={pending || !canSend}
+              onChange={(event) => setSendAgain(event.target.checked)}
+            />
+            <span>
+              <span className="block font-medium text-text-primary">Send again to customers who already got this bill</span>
+              <span className="block text-xs text-text-secondary">
+                Off: they are left out, so nobody gets it twice by mistake. On: they get it again, except anyone whose bill is still waiting or went out in the last 10 minutes
+              </span>
+            </span>
+          </label>
+        </StepCard>
+        <StepCard step={needsDueDate ? 5 : 4} title="Who gets it">
           <RecipientPicker rows={ready.rows} selected={selected} onChange={setSelected} disabled={pending || !canSend} detailHeading="Amount due" />
         </StepCard>
         </>

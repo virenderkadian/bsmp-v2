@@ -4,10 +4,10 @@ import type { Prisma } from "@prisma/client";
 import { logAudit } from "@/lib/audit";
 import { assertNotificationsEnabled } from "@/lib/notifications/config";
 import { normalizeIndianMobile } from "@/lib/notifications/phone";
-import { hindiDate, MONTHLY_BILL_TEMPLATE_KEYS, type MonthlyBillTemplateKey } from "@/lib/notifications/zoepact-templates";
+import { billTemplateNeedsDueDate, hindiDate, MONTHLY_BILL_TEMPLATE_KEYS, type MonthlyBillTemplateKey } from "@/lib/notifications/zoepact-templates";
 import { prisma } from "@/lib/prisma";
 import { withDbTimeout } from "@/lib/db-timeout";
-import { isResendKey, nextBillMessageKey, resendBlockReason, suggestedDueDate, type BillMessageRow } from "@/lib/notifications/bill-resend";
+import { bulkBillDecision, isResendKey, nextBillMessageKey, resendBlockReason, suggestedDueDate, type BillMessageRow } from "@/lib/notifications/bill-resend";
 
 // App-facing half of the outbox: queueing work and reading its progress.
 // The agent-facing half (claim/report) lives in ./dispatch.ts — different
@@ -28,6 +28,8 @@ export type EnqueueResult = {
   // reads as "nothing new to send" rather than silently appearing to work.
   alreadyQueued: number;
   skipped: SkippedCustomer[];
+  // Of `queued`, how many were a second (or later) message for a bill already sent.
+  resent?: number;
 };
 
 // Only bills that have actually been issued may be messaged. A DRAFT bill is
@@ -240,7 +242,7 @@ export async function resendMonthlyBill(input: {
   assertNotificationsEnabled();
   const now = input.now ?? new Date();
 
-  if (input.template === "monthly_bill_link_v2") {
+  if (billTemplateNeedsDueDate(input.template)) {
     if (hindiDate(input.dueDate) === null) throw new Error("Choose the last date to pay.");
     if (input.dueDate < todayInIndia(now)) throw new Error("The last date to pay has already passed. Choose a later date.");
   }
@@ -271,7 +273,7 @@ export async function resendMonthlyBill(input: {
             month: bill.billingMonth.getUTCMonth() + 1,
             amountDue: candidate.amountDue,
             billId: bill.id,
-            ...(input.template === "monthly_bill_link_v2" ? { year: bill.billingMonth.getUTCFullYear(), dueDate: input.dueDate } : {}),
+            ...(billTemplateNeedsDueDate(input.template) ? { year: bill.billingMonth.getUTCFullYear(), dueDate: input.dueDate } : {}),
           } as unknown as Prisma.InputJsonValue,
           dedupeKey,
           batchId: randomUUID(),
@@ -311,14 +313,18 @@ export async function enqueueMonthlyBills(input: {
   customerIds?: string[];
   // See monthlyBillTemplateInUse(); the old template when not given.
   template?: MonthlyBillTemplateKey;
-  // YYYY-MM-DD, the last date to pay. Required by monthly_bill_link_v2, unused by v1.
+  // YYYY-MM-DD, the last date to pay. Required by every bill template but v1.
   dueDate?: string;
+  // Also message customers whose bill already went out (a deliberate second send, e.g.
+  // with the picture). Off: they are left alone, so a run can never double-send by accident.
+  sendAgain?: boolean;
+  now?: Date;
 }): Promise<EnqueueResult> {
   assertNotificationsEnabled();
 
   const template = input.template ?? "monthly_bill_link_v1";
   const dueDate = input.dueDate ?? "";
-  if (template === "monthly_bill_link_v2" && hindiDate(dueDate) === null) {
+  if (billTemplateNeedsDueDate(template) && hindiDate(dueDate) === null) {
     throw new Error("Choose the last date to pay.");
   }
 
@@ -327,27 +333,46 @@ export async function enqueueMonthlyBills(input: {
   const chosen = customerIds ? new Set(customerIds) : null;
   const picked = chosen ? plan.candidates.filter((candidate) => chosen.has(candidate.customerId)) : plan.candidates;
 
-  // The unique index is per template, so a bill already messaged with the other one has to be left out here.
-  const already =
+  // Bill messages these bills already have, with any bill template: the first message
+  // (keyed by the bill id) and, for a send-again run, the resends after it. Looked up by
+  // key, so only this month's bills' rows come back.
+  const billIds = picked.map((candidate) => candidate.billId);
+  const existing =
     picked.length === 0
       ? []
       : await withDbTimeout(
           prisma.notificationOutbox.findMany({
             where: {
-              template: { in: MONTHLY_BILL_TEMPLATE_KEYS.filter((key) => key !== template) },
-              dedupeKey: { in: picked.map((candidate) => candidate.billId) },
+              template: { in: [...MONTHLY_BILL_TEMPLATE_KEYS] },
               customerId: { in: picked.map((candidate) => candidate.customerId) },
+              OR: [
+                { dedupeKey: { in: billIds } },
+                ...(input.sendAgain === true ? billIds.map((id) => ({ dedupeKey: { startsWith: `${id}:resend:` } })) : []),
+              ],
             },
-            select: { dedupeKey: true },
+            select: { dedupeKey: true, status: true, createdAt: true },
           }),
           "Checking messages already queued",
           20_000,
         );
-  const done = new Set(already.map((row) => row.dedupeKey));
+  const rowsSoFar: BillMessageRow[] = existing.map((row) => ({ ...row, dueDate: null }));
+  const now = input.now ?? new Date();
+  let blocked = 0;
+  const keyed: Array<{ candidate: (typeof picked)[number]; key: string; resend: boolean }> = [];
+  for (const candidate of picked) {
+    const decision = bulkBillDecision(candidate.billId, rowsSoFar, { sendAgain: input.sendAgain === true, now });
+    if ("key" in decision) keyed.push({ candidate, key: decision.key, resend: decision.resend });
+    // Already sent and this is not a send-again run: counted in alreadyQueued below.
+    else if ("alreadySent" in decision) continue;
+    else {
+      blocked += 1;
+      plan.skipped.push({ customerCode: candidate.customerCode, customerName: candidate.customerName, reason: decision.blocked });
+    }
+  }
 
   const batchId = randomUUID();
   const skipped = plan.skipped;
-  const rows: Prisma.NotificationOutboxCreateManyInput[] = picked.filter((candidate) => !done.has(candidate.billId)).map((candidate) => ({
+  const rows: Prisma.NotificationOutboxCreateManyInput[] = keyed.map(({ candidate, key }) => ({
     customerId: candidate.customerId,
     recipient: candidate.recipient,
     // Bills go out as an approved "monthly_bill_link" template: the customer
@@ -360,11 +385,12 @@ export async function enqueueMonthlyBills(input: {
       month: billingMonth.getUTCMonth() + 1,
       amountDue: candidate.amountDue,
       billId: candidate.billId,
-      ...(template === "monthly_bill_link_v2" ? { year: billingMonth.getUTCFullYear(), dueDate } : {}),
+      ...(billTemplateNeedsDueDate(template) ? { year: billingMonth.getUTCFullYear(), dueDate } : {}),
     } as unknown as Prisma.InputJsonValue,
-    // The bill's own id — so re-running this for the same month cannot
-    // produce a second message, whoever clicks and however many times.
-    dedupeKey: candidate.billId,
+    // The bill's own id for a first message — so re-running this for the same month
+    // cannot produce a second one, whoever clicks and however many times. A "send
+    // again" uses the next "<billId>:resend:<n>" instead (see bill-resend.ts).
+    dedupeKey: key,
     batchId,
   }));
 
@@ -380,6 +406,8 @@ export async function enqueueMonthlyBills(input: {
           20_000,
         )
       : { count: 0 };
+  // Approximate when a duplicate click raced this one; exact otherwise.
+  const resent = Math.min(created.count, keyed.filter((entry) => entry.resend).length);
 
   await logAudit(prisma, {
     cityId,
@@ -387,16 +415,18 @@ export async function enqueueMonthlyBills(input: {
     entityId: null,
     action: "QUEUE_MONTHLY_BILLS",
     summary: `Queued ${created.count} WhatsApp bill message(s) for ${formatBillingMonth(billingMonth)}${
-      skipped.length > 0 ? `, skipped ${skipped.length}` : ""
-    }`,
-    after: { batchId, queued: created.count, skipped: skipped.length, eligible: rows.length },
+      resent > 0 ? `, ${resent} of them sent again` : ""
+    }${skipped.length > 0 ? `, skipped ${skipped.length}` : ""}`,
+    after: { batchId, queued: created.count, resent, skipped: skipped.length, eligible: rows.length, template, sendAgain: input.sendAgain === true },
   });
 
   return {
     batchId,
     queued: created.count,
-    alreadyQueued: picked.length - created.count,
+    // Already sent (and not a send-again run), or queued by an earlier click.
+    alreadyQueued: picked.length - blocked - created.count,
     skipped,
+    resent,
   };
 }
 

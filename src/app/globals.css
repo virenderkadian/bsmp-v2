@@ -231,6 +231,22 @@ body {
   }
 }
 
+/* The public bill page shrinks the A4 bill to a phone's width (src/app/b/[token]/a4-fit.tsx).
+   At half size the bill's light grey, thin text goes faint, so while it is shrunk the greys
+   are darkened and strokes thickened a little. Screen only: print and the PDF capture
+   (which drops data-scaled) keep the bill exactly as designed. */
+@media screen {
+  [data-a4-fit][data-scaled] {
+    -webkit-text-stroke: 0.35px currentColor;
+  }
+  [data-a4-fit][data-scaled] :is(.text-slate-300, .text-slate-400) {
+    color: #64748b;
+  }
+  [data-a4-fit][data-scaled] :is(.text-slate-500, .text-slate-600, .text-slate-700) {
+    color: #1e293b;
+  }
+}
+
 .sidebar-nav-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--sidebar-border) transparent;

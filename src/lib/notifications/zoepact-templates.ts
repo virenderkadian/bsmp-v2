@@ -21,6 +21,9 @@ export type ZoepactTemplateDefinition = {
   body: string;
   footer: string;
   buttons?: Array<{ type: "url"; text: string; value: string; example: string }>;
+  // A picture on top of the message. Meta reviews the template with the sample picture;
+  // each message then carries its own (see header_media in zoepact-sender.ts).
+  header?: { type: "image"; sampleUrl: string };
   // How many {{n}} slots the body has; render() must produce exactly this many.
   slots: number;
   // Set on a template kept only until its successor is approved.
@@ -103,6 +106,36 @@ export const ZOEPACT_TEMPLATES = {
         example: "https://bill.bsmp.in/b/abc123",
       },
     ],
+    body: [
+      "नमस्कार {{1}} जी 🙏",
+      "BHRAMSHAKTI MILK PRODUCT की ओर से आपका {{2}} माह का दूध बिल तैयार है।\nकुल देय राशि: ₹{{3}}\nभुगतान की अंतिम तिथि: {{4}}",
+      "कृपया अंतिम तिथि तक भुगतान कर दें, ताकि आपकी सेवा बिना रुके चलती रहे। भुगतान के बाद screenshot इसी नंबर पर भेज दें।",
+      "धन्यवाद 🙏",
+    ].join("\n\n"),
+  },
+
+  monthly_bill_image_v1: {
+    label: "Monthly bill with picture",
+    description: "The monthly bill message (last date to pay, View Bill button) with a picture of the bill on top, so the customer sees it in the chat without opening the link. Hindi only.",
+    zoepactName: "bsmp_monthly_bill_image_v1",
+    category: "utility",
+    language: "hi",
+    footer: "",
+    header: {
+      type: "image",
+      // Made-up figures; served from public/whatsapp/. Meta fetches it when the template is submitted.
+      sampleUrl: "https://atmv2.bsmp.in/whatsapp/bill-sample.png",
+    },
+    slots: 4,
+    buttons: [
+      {
+        type: "url",
+        text: "View Bill",
+        value: "https://bill.bsmp.in/b/{{1}}",
+        example: "https://bill.bsmp.in/b/abc123",
+      },
+    ],
+    // The same words as monthly_bill_link_v2, filled the same way.
     body: [
       "नमस्कार {{1}} जी 🙏",
       "BHRAMSHAKTI MILK PRODUCT की ओर से आपका {{2}} माह का दूध बिल तैयार है।\nकुल देय राशि: ₹{{3}}\nभुगतान की अंतिम तिथि: {{4}}",
@@ -254,9 +287,19 @@ export function monthlyBillLinkV2Values(params: MonthlyBillLinkV2Params): { vari
   };
 }
 
-export type MonthlyBillTemplateKey = "monthly_bill_link_v1" | "monthly_bill_link_v2";
-// Both count as "the month's bill message": a customer gets one of them per bill, never both.
-export const MONTHLY_BILL_TEMPLATE_KEYS: MonthlyBillTemplateKey[] = ["monthly_bill_link_v1", "monthly_bill_link_v2"];
+export type MonthlyBillTemplateKey = "monthly_bill_link_v1" | "monthly_bill_link_v2" | "monthly_bill_image_v1";
+// All count as "the month's bill message": a customer gets one of them per bill, never two.
+export const MONTHLY_BILL_TEMPLATE_KEYS: MonthlyBillTemplateKey[] = ["monthly_bill_link_v1", "monthly_bill_link_v2", "monthly_bill_image_v1"];
+
+// Every bill template but the never-used v1 prints the last date to pay.
+export function billTemplateNeedsDueDate(key: MonthlyBillTemplateKey): boolean {
+  return key !== "monthly_bill_link_v1";
+}
+
+// Where WhatsApp fetches a bill's picture: next to the bill page, on the customer domain.
+export function billImageUrl(token: string): string {
+  return `https://bill.bsmp.in/b/${token}/bill.png`;
+}
 
 // What the outbox stores for each key. Validated at send time, because the
 // values come back out of a JSONB column and a row queued by an older version of
@@ -275,6 +318,15 @@ export const zoepactVariableSchemas = {
     billId: z.string().uuid(),
   }),
   monthly_bill_link_v2: z.object({
+    customerName: z.string().min(1),
+    month: z.number().int().min(1).max(12),
+    year: z.number().int().min(2000).max(2100),
+    amountDue: money,
+    billId: z.string().uuid(),
+    // YYYY-MM-DD, put into words when the message is sent.
+    dueDate: z.string().refine((value) => hindiDate(value) !== null, "Must be a real date"),
+  }),
+  monthly_bill_image_v1: z.object({
     customerName: z.string().min(1),
     month: z.number().int().min(1).max(12),
     year: z.number().int().min(2000).max(2100),
@@ -398,6 +450,7 @@ export const SLOT_HELP: Record<ZoepactTemplateKey, string[]> = {
   payment_reminder_hi_en_v1: ["Month, in Hindi", "Amount outstanding", "Month, in English", "Amount outstanding"],
   monthly_bill_link_v1: ["Customer name", "Month, in Hindi", "Amount due", "Customer name", "Month, in English", "Amount due"],
   monthly_bill_link_v2: ["Customer name", "Month and year, in Hindi", "Amount due", "Last date to pay, in Hindi"],
+  monthly_bill_image_v1: ["Customer name", "Month and year, in Hindi", "Amount due", "Last date to pay, in Hindi"],
   rate_change_notice_v1: ["Date the new rates apply from", "Products and rates, in Hindi", "Date the new rates apply from", "Products and rates, in English"],
   delivery_notice_v1: ["Date", "Message, in Hindi", "Date", "Message, in English"],
   payment_received_v1: ["Amount received", "Date received", "How it was paid, in Hindi", "Amount received", "Date received", "How it was paid, in English"],

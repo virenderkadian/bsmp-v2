@@ -66,6 +66,7 @@ export async function downloadBillAsPdf(filename: string): Promise<void> {
       // the capture wants it at full size.
       for (const wrapper of doc.querySelectorAll<HTMLElement>("[data-a4-fit]")) {
         wrapper.style.transform = "none";
+        wrapper.removeAttribute("data-scaled");
         if (wrapper.parentElement) {
           wrapper.parentElement.style.height = "auto";
           wrapper.parentElement.style.overflow = "visible";

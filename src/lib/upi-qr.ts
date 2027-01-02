@@ -65,7 +65,8 @@ export function upiAppLinks(uri: string): Array<{ app: string; href: string }> {
 export async function generateUpiQrDataUrl(
   upiId: string,
   payeeName: string,
-  options?: { amount?: number | string; note?: string },
+  options?: { amount?: number | string; note?: string; width?: number },
 ): Promise<string> {
-  return QRCode.toDataURL(buildUpiUri(upiId, payeeName, options), { margin: 1, width: 160 });
+  // 160px suits paper; the WhatsApp bill picture asks for more so the code stays sharp.
+  return QRCode.toDataURL(buildUpiUri(upiId, payeeName, options), { margin: 1, width: options?.width ?? 160 });
 }
