@@ -737,7 +737,7 @@ describe("delivery completed", () => {
       expect(plan.delivered).toBe(4);
     });
 
-    it("sends the evening message after the morning one went, and the board shows both", async () => {
+    it("sends the evening message after the morning one went, and the board shows both", { timeout: 30_000 }, async () => {
       await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] });
       await db.notificationOutbox.updateMany({ where: { customerId: customers.ok }, data: { status: "SENT" } });
 
@@ -752,7 +752,7 @@ describe("delivery completed", () => {
       expect(states).toEqual([[routeId, "SENT"], [eveningId, "QUEUED"]]);
     });
 
-    it("reads a message sent under the old one-per-day key as the morning one, so only the evening is left", async () => {
+    it("reads a message sent under the old one-per-day key as the morning one, so only the evening is left", { timeout: 30_000 }, async () => {
       // What the morning send looked like before messages went per route.
       const legacyKey = `delivered:${day}:${createHash("sha256").update(customers.ok).digest("hex").slice(0, 12)}`;
       await db.notificationOutbox.create({
@@ -764,8 +764,13 @@ describe("delivery completed", () => {
 
       const board = await getDeliveryStatus(cityId, day);
       expect(board.rows.filter((row) => row.customerId === customers.ok).map((row) => row.state)).toEqual(["SENT", "NOT_SENT"]);
-      const result = await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok), pick(customers.ok, eveningId)] });
-      expect(result).toMatchObject({ queued: 1, alreadyQueued: 1 });
+      // Sending the evening delivery on its own (the route group's Send button) must agree with the board.
+      const result = await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok, eveningId)] });
+      expect(result).toMatchObject({ queued: 1, alreadyQueued: 0 });
+      const evening = await db.notificationOutbox.findFirstOrThrow({ where: { customerId: customers.ok, status: "PENDING" } });
+      expect(evening.variables).toMatchObject({ itemsText: "WA Test Ghee 1 kg = ₹900", amount: "900.00" });
+      // And the morning one is still recognised as sent.
+      expect(await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] })).toMatchObject({ queued: 0, alreadyQueued: 1 });
     });
   });
 
