@@ -342,7 +342,15 @@ export async function enqueueDeliveryUpdates(input: {
   const audience = await planDeliveryUpdates(input.cityId, input.day);
   const chosen = new Set(input.pickIds);
   const picked = audience.candidates.filter((candidate) => chosen.has(candidate.pickId));
-  const messages = await messagesByDelivery(input.day, picked, audience.wholeDayItemsText);
+  // Messages are matched against ALL of a picked customer's deliveries that day, exactly as
+  // the board does: an old whole-day message is placed by comparing it with every route, so
+  // sending only the evening delivery must still see the morning one it belongs to.
+  const pickedCustomers = new Set(picked.map((candidate) => candidate.customerId));
+  const messages = await messagesByDelivery(
+    input.day,
+    audience.candidates.filter((candidate) => pickedCustomers.has(candidate.customerId)),
+    audience.wholeDayItemsText,
+  );
 
   const batchId = randomUUID();
   const rows: Prisma.NotificationOutboxCreateManyInput[] = [];
