@@ -62,6 +62,15 @@ export async function downloadBillAsPdf(filename: string): Promise<void> {
     width: A4_WIDTH_PX,
     height: a4Height,
     onclone: (doc) => {
+      // The public bill page shrinks the bill to fit a phone (src/app/b/[token]/a4-fit.tsx);
+      // the capture wants it at full size.
+      for (const wrapper of doc.querySelectorAll<HTMLElement>("[data-a4-fit]")) {
+        wrapper.style.transform = "none";
+        if (wrapper.parentElement) {
+          wrapper.parentElement.style.height = "auto";
+          wrapper.parentElement.style.overflow = "visible";
+        }
+      }
       const copy = doc.querySelector<HTMLElement>(".bill-document");
       if (copy) {
         copy.style.width = `${A4_WIDTH_PX}px`;
