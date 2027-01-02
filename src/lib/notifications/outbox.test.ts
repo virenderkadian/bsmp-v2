@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "@prisma/client";
 import { cancelMessages, enqueueMonthlyBills, getBillMessageHistory, getPendingMessages, planMonthlyBills, resendMonthlyBill } from "@/lib/notifications/outbox";
@@ -5,7 +6,7 @@ import { claimForZoepact, claimPending, reportOutcomes } from "@/lib/notificatio
 import { bulkOptInDeliveryUpdates, bulkOptInUpdates, getConsentSummary, planDeliveryOptIn, planUpdatesOptIn, setCustomerConsent, setDeliveryUpdatesConsent, setUpdatesConsent } from "@/lib/notifications/consent";
 import { enqueuePaymentUpdates, planPaymentUpdates } from "@/lib/notifications/payment-updates";
 import { runZoepactBatch } from "@/lib/notifications/zoepact-sender";
-import { enqueueDeliveryUpdates, planDeliveryUpdates } from "@/lib/notifications/delivery-updates";
+import { enqueueDeliveryUpdates, getDeliveryStatus, planDeliveryUpdates } from "@/lib/notifications/delivery-updates";
 import { enqueueNotice, planNoticeAudience } from "@/lib/notifications/notices";
 import { enqueuePaymentReminders, planPaymentReminders } from "@/lib/notifications/reminders";
 
@@ -601,6 +602,8 @@ describe("notices", () => {
   });
 });
 
+const pick = (customerId: string, onRoute: string = routeId) => `${customerId}:${onRoute}`;
+
 describe("delivery completed", () => {
   const day = "2026-11-21";
   let entryId: string;
@@ -675,32 +678,119 @@ describe("delivery completed", () => {
   });
 
   it("queues the chosen customers with the figures as they were, and a readable date", async () => {
-    const result = await enqueueDeliveryUpdates({ cityId, day, customerIds: [customers.ok] });
+    const result = await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] });
     expect(result.queued).toBe(1);
 
     const rows = await db.notificationOutbox.findMany({ where: { customerId: { in: Object.values(customers) } } });
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ template: "delivery_completed_v1", recipient: "919812345678", status: "PENDING" });
-    expect(rows[0].variables).toEqual({ date: "21 November 2026", itemsText: "WA Test Milk 2 ltr = ₹124; WA Test Paneer 0.5 kg = ₹160", amount: "284.00" });
+    expect(rows[0].variables).toEqual({ date: "21 November 2026 (सुबह / Morning)", itemsText: "WA Test Milk 2 ltr = ₹124; WA Test Paneer 0.5 kg = ₹160", amount: "284.00" });
   });
 
   it("can only narrow: a customer without consent, a number or a delivery is ignored even if named", async () => {
     const result = await enqueueDeliveryUpdates({
-      cityId, day, customerIds: [customers.noconsent, customers.nomobile, customers.badmobile, customers.zero],
+      cityId, day, pickIds: [customers.noconsent, customers.nomobile, customers.badmobile, customers.zero].map((id) => pick(id)),
     });
     expect(result.queued).toBe(0);
     expect(await db.notificationOutbox.count({ where: { customerId: { in: Object.values(customers) } } })).toBe(0);
   });
 
-  it("sends one message per customer per delivery date, however many times it is pressed", async () => {
-    const first = await enqueueDeliveryUpdates({ cityId, day, customerIds: [customers.ok] });
-    const again = await enqueueDeliveryUpdates({ cityId, day, customerIds: [customers.ok] });
+  it("sends one message per customer per route per date, however many times it is pressed", async () => {
+    const first = await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] });
+    const again = await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] });
     expect(first.queued).toBe(1);
     expect(again).toMatchObject({ queued: 0, alreadyQueued: 1 });
   });
 
+  describe("a customer delivered on two routes", () => {
+    let eveningId: string;
+    let eveningEntryId: string;
+    let gheeId: string;
+
+    beforeEach(async () => {
+      const evening = await db.route.create({ data: { cityId, code: `WARE-${suffix}`, name: "WA Test Evening", shift: "EVENING", vehicleId } });
+      eveningId = evening.id;
+      const ghee = await db.product.create({ data: { cityId, code: `WAG-${suffix}-${Math.random().toString(36).slice(2, 6)}`, name: "WA Test Ghee", unit: "kg", defaultRate: 900, displayOrder: 3 } });
+      gheeId = ghee.id;
+      const entry = await db.dailyRouteEntry.create({ data: { routeId: eveningId, entryDate: new Date(`${day}T00:00:00.000Z`) } });
+      eveningEntryId = entry.id;
+      // An extra delivery in the evening: ghee for a customer who had milk in the morning.
+      const created = await db.dailyRouteEntryLine.create({ data: { entryId: eveningEntryId, customerId: customers.ok, sequenceNo: 0, isExtra: true } });
+      await db.dailyRouteEntryLineProduct.create({ data: { lineId: created.id, productId: gheeId, quantity: 1, rateSnapshot: 900 } });
+    });
+
+    afterEach(async () => {
+      await db.dailyRouteEntryLineProduct.deleteMany({ where: { line: { entryId: eveningEntryId } } });
+      await db.dailyRouteEntryLine.deleteMany({ where: { entryId: eveningEntryId } });
+      await db.dailyRouteEntry.deleteMany({ where: { id: eveningEntryId } });
+      await db.product.deleteMany({ where: { id: gheeId } });
+      await db.route.deleteMany({ where: { id: eveningId } });
+    });
+
+    it("plans a message per route, each with only that trip's items", async () => {
+      const plan = await planDeliveryUpdates(cityId, day);
+      const ours = plan.candidates.filter((candidate) => candidate.customerId === customers.ok);
+      expect(ours.map((candidate) => [candidate.routeId, candidate.itemsText, candidate.amount])).toEqual([
+        [routeId, "WA Test Milk 2 ltr = ₹124; WA Test Paneer 0.5 kg = ₹160", 284],
+        [eveningId, "WA Test Ghee 1 kg = ₹900", 900],
+      ]);
+      expect(plan.delivered).toBe(4);
+    });
+
+    it("sends the evening message after the morning one went, and the board shows both", async () => {
+      await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] });
+      await db.notificationOutbox.updateMany({ where: { customerId: customers.ok }, data: { status: "SENT" } });
+
+      const evening = await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok), pick(customers.ok, eveningId)] });
+      expect(evening).toMatchObject({ queued: 1, alreadyQueued: 1 });
+      const rows = await db.notificationOutbox.findMany({ where: { customerId: customers.ok }, orderBy: { createdAt: "asc" } });
+      expect(rows).toHaveLength(2);
+      expect(rows[1].variables).toEqual({ date: "21 November 2026 (शाम / Evening)", itemsText: "WA Test Ghee 1 kg = ₹900", amount: "900.00" });
+
+      const board = await getDeliveryStatus(cityId, day);
+      const states = board.rows.filter((row) => row.customerId === customers.ok).map((row) => [row.routeId, row.state]);
+      expect(states).toEqual([[routeId, "SENT"], [eveningId, "QUEUED"]]);
+    });
+
+    it("reads a message sent under the old one-per-day key as the morning one, so only the evening is left", async () => {
+      // What the morning send looked like before messages went per route.
+      const legacyKey = `delivered:${day}:${createHash("sha256").update(customers.ok).digest("hex").slice(0, 12)}`;
+      await db.notificationOutbox.create({
+        data: {
+          customerId: customers.ok, recipient: "919812345678", template: "delivery_completed_v1", status: "SENT", dedupeKey: legacyKey,
+          variables: { date: "21 November 2026", itemsText: "WA Test Milk 2 ltr = ₹124; WA Test Paneer 0.5 kg = ₹160", amount: "284.00" },
+        },
+      });
+
+      const board = await getDeliveryStatus(cityId, day);
+      expect(board.rows.filter((row) => row.customerId === customers.ok).map((row) => row.state)).toEqual(["SENT", "NOT_SENT"]);
+      const result = await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok), pick(customers.ok, eveningId)] });
+      expect(result).toMatchObject({ queued: 1, alreadyQueued: 1 });
+    });
+  });
+
+  it("sends again only a delivery changed after its message was sent", async () => {
+    await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] });
+    // Not sent yet: nothing to send again.
+    expect(await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)], again: true })).toMatchObject({ queued: 0, unchanged: 1 });
+    await db.notificationOutbox.updateMany({ where: { customerId: customers.ok }, data: { status: "SENT" } });
+    // Sent and unchanged: still nothing.
+    expect(await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)], again: true })).toMatchObject({ queued: 0, unchanged: 1 });
+
+    // The entry is corrected: 3 ltr, not 2.
+    await db.dailyRouteEntryLineProduct.updateMany({ where: { line: { entryId, customerId: customers.ok }, productId }, data: { quantity: 3 } });
+    expect((await getDeliveryStatus(cityId, day)).rows.find((row) => row.customerId === customers.ok)?.state).toBe("CHANGED");
+    expect(await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] })).toMatchObject({ queued: 0, alreadyQueued: 1 });
+    expect(await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)], again: true })).toMatchObject({ queued: 1 });
+
+    const rows = await db.notificationOutbox.findMany({ where: { customerId: customers.ok }, orderBy: { createdAt: "asc" } });
+    expect(rows).toHaveLength(2);
+    expect(rows[1].dedupeKey).toBe(`${rows[0].dedupeKey}:again:1`);
+    expect(rows[1].variables).toMatchObject({ itemsText: "WA Test Milk 3 ltr = ₹186; WA Test Paneer 0.5 kg = ₹160", amount: "346.00" });
+  }, 30_000); // seven round trips to the remote dev database
+
   it("hands the queued update to the Zoepact sender, never the old text agent", async () => {
-    await enqueueDeliveryUpdates({ cityId, day, customerIds: [customers.ok] });
+    await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] });
 
     expect((await claimPending(50)).filter((message) => message.chatId === "919812345678@c.us")).toHaveLength(0);
     const forZoepact = (await claimForZoepact(50)).filter((row) => row.recipient === "919812345678");
@@ -786,7 +876,7 @@ describe("delivery updates consent", () => {
       const before = await planDeliveryUpdates(cityId, day);
       expect(before.candidates).toHaveLength(0);
       expect(before).toMatchObject({ delivered: 1, noDeliveryOptIn: 1, noConsent: 0 });
-      expect((await enqueueDeliveryUpdates({ cityId, day, customerIds: [customers.ok] })).queued).toBe(0);
+      expect((await enqueueDeliveryUpdates({ cityId, day, pickIds: [pick(customers.ok)] })).queued).toBe(0);
 
       await setDeliveryUpdatesConsent({ cityId, customerId: customers.ok, optIn: true });
       const after = await planDeliveryUpdates(cityId, day);

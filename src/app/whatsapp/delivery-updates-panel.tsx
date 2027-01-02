@@ -61,9 +61,9 @@ export function DeliveryUpdatesPanel({ canSend, wording }: { canSend: boolean; w
   return (
     <SendColumns
       preview={`${message}\n\n${footer}`}
-      previewNote={`${sample ? `Shown with ${sample.name}’s real figures.` : "Find deliveries to see a real example."} Each message lists the customer’s own products, prices and total`}
+      previewNote={`${sample ? `Shown with ${sample.name}’s real figures.` : "Find deliveries to see a real example."} Each message lists the customer’s own products, prices and total for that route`}
     >
-      <StepCard step={2} title="Choose the delivery date" hint="Only customers who opted in to delivery updates and were delivered that day are listed. One message per date">
+      <StepCard step={2} title="Choose the delivery date" hint="Only customers who opted in to delivery updates and were delivered that day are listed. One message per route delivered on">
         <div className="flex flex-wrap items-end gap-3">
           <div className="min-w-0 flex-1 sm:max-w-xs">
             <FormInput label="Delivery date" type="date" value={day} onChange={(event) => changeDay(event.target.value)} />
@@ -78,7 +78,7 @@ export function DeliveryUpdatesPanel({ canSend, wording }: { canSend: boolean; w
       {ready && ready.rows.length > 0 ? (
         <>
           <StepCard step={3} title="Who gets it" hint="For one route or vehicle, filter the list and press Only these">
-            <RecipientPicker rows={ready.rows} selected={selected} onChange={setSelected} disabled={pending || !canSend} detailHeading="Day's total" />
+            <RecipientPicker rows={ready.rows} selected={selected} onChange={setSelected} disabled={pending || !canSend} detailHeading="Delivery total" />
           </StepCard>
           <QueueBar summary={`${selected.size} selected`} label={`Queue ${plural(selected.size, "delivery update")}`} disabled={!canSend || pending || selected.size === 0} onQueue={queue} />
         </>

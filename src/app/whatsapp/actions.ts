@@ -7,7 +7,8 @@ import { z } from "zod";
 import { getCurrentCityId } from "@/lib/current-city";
 import { getCurrentUser } from "@/lib/current-user";
 import { bulkOptIn, bulkOptInUpdates, planUpdatesOptIn, setCustomerConsent, setCustomerMobile, setUpdatesConsent, type UpdatesKind } from "@/lib/notifications/consent";
-import { enqueueDeliveryUpdates, getDeliveryStatus, planDeliveryUpdates, readableDay } from "@/lib/notifications/delivery-updates";
+import { deliveryDateText, enqueueDeliveryUpdates, getDeliveryStatus, planDeliveryUpdates, readableDay } from "@/lib/notifications/delivery-updates";
+import { parseDeliveryPickId } from "@/lib/notifications/delivery-status";
 import type { DeliveryStatusRow } from "@/lib/notifications/delivery-status";
 import { enqueueNotice, isNoticeTemplate, planNoticeAudience } from "@/lib/notifications/notices";
 import { enqueuePaymentUpdates, modeLabel, planPaymentUpdates } from "@/lib/notifications/payment-updates";
@@ -549,9 +550,9 @@ export async function previewDeliveryUpdatesAction(day: string): Promise<Deliver
       message:
         audience.delivered === 0
           ? "No deliveries are recorded for that date."
-          : `${audience.delivered} customer(s) were delivered; ${audience.candidates.length} can get a message${left.length > 0 ? `. Left out: ${left.join(", ")}` : ""}.`,
+          : `${audience.delivered} customer(s) were delivered; ${audience.candidates.length} delivery message(s) can go, one per route a customer was delivered on${left.length > 0 ? `. Left out: ${left.join(", ")}` : ""}.`,
       rows: audience.candidates.map((candidate) => ({
-        id: candidate.customerId,
+        id: candidate.pickId,
         code: candidate.customerCode,
         name: candidate.customerName,
         detail: money(candidate.amount),
@@ -562,7 +563,7 @@ export async function previewDeliveryUpdatesAction(day: string): Promise<Deliver
         vehicleLabel: candidate.vehicleLabel,
       })),
       sample: first
-        ? { name: first.customerName, date: readableDay(day), itemsText: first.itemsText, amount: first.amount.toFixed(2) }
+        ? { name: first.customerName, date: deliveryDateText(day, first.shift), itemsText: first.itemsText, amount: first.amount.toFixed(2) }
         : null,
     };
   } catch (error) {
@@ -586,17 +587,21 @@ export async function deliveryBoardAction(day: string): Promise<DeliveryBoardSta
   }
 }
 
-export async function queueDeliveryUpdatesAction(day: string, customerIds: string[]): Promise<DeliveryPickerState> {
+// Queues the chosen deliveries (a customer on a route). With `again`, only deliveries
+// that changed after their message was sent get a second one.
+export async function queueDeliveryUpdatesAction(day: string, pickIds: string[], again = false): Promise<DeliveryPickerState> {
   try {
     await requireSendPermission();
-    const ids = idList.safeParse(customerIds);
-    if (!ids.success) return { status: "error", message: "Invalid selection." };
-    if (ids.data.length === 0) return { status: "error", message: "Select at least one customer." };
+    if (!Array.isArray(pickIds) || pickIds.length > 5000 || pickIds.some((id) => typeof id !== "string" || !parseDeliveryPickId(id))) {
+      return { status: "error", message: "Invalid selection." };
+    }
+    if (pickIds.length === 0) return { status: "error", message: "Select at least one delivery." };
 
-    const result = await enqueueDeliveryUpdates({ cityId: await getCurrentCityId(), day, customerIds: ids.data });
+    const result = await enqueueDeliveryUpdates({ cityId: await getCurrentCityId(), day, pickIds, again: again === true });
     revalidatePath("/whatsapp");
-    const parts = [`Queued ${result.queued} delivery update(s).`];
-    if (result.alreadyQueued > 0) parts.push(`${result.alreadyQueued} had already been queued for that date.`);
+    const parts = [again ? `Sent again: ${result.queued} delivery update(s) queued.` : `Queued ${result.queued} delivery update(s).`];
+    if (result.alreadyQueued > 0) parts.push(`${result.alreadyQueued} had already been queued for that delivery.`);
+    if (result.unchanged > 0) parts.push(`${result.unchanged} had not changed since their message, so were not sent again.`);
     return { status: "queued", message: parts.join(" "), rows: [], sample: null };
   } catch (error) {
     return { status: "error", message: error instanceof Error ? error.message : "Unable to queue delivery updates." };
